@@ -1,0 +1,12 @@
+{
+ "default_office": "2b506fa2766df11f8090d2f2265f7b51e1e19dee661eecefc4e14b1d6e6095bf",
+ "l_shape_agile": "4754f6102d402953188fa2460d058097e0ebd6a3d9ea2abeaa17a13c9bca4b69",
+ "u_shape_trad": "a79ac1d053126895b20f7572b35f44def3298a44c0438288b609263e9f31f07f",
+ "t_shape_abw": "263c6cc00f9ce5220ce55389654e91ddbdcfd7ae92d738eb5215ce7d40505ff8",
+ "small_no_core": "e670b50ea9b144213a6dacc24cf33a7b6ab6264cdfbc6c591940c73dd7ebb037",
+ "coords_rotated": "b122eee47fa2b9ebca7ce51157b4a559be38fd8f8df2c61b0de41f64616a89e3",
+ "narrow_aisle": "6576982ac224f409c931dd7f121f090dbdff3b8cfa8078c73fc481b775c37fda",
+ "big_floor": "c7dda86c51e93b0efa5918f6dc44556b710a0d0d9c642a37b124cd53574e1e5a",
+ "__dxf_default": "63bb31be737768835ed9f0124b28d191367b1881f117637c587d00e75eed648c",
+ "__csv_default": "4b3becc98052d6383dc9bccdbe7c971f0a766235dd2a3c62bfb9a9bbc42a964d"
+}

@@ -1,0 +1,573 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Workspace Planner</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<style>
+:root{
+  --bg:#F6F7F9; --panel:#FFFFFF; --ink:#1B2430; --muted:#5E6B7A; --line:#E2E6EB; --soft:#EEF1F5;
+  --accent:#1F5FBF; --accent-ink:#FFFFFF; --accent-soft:#E6EEFB; --ok:#1E8E5A; --warn:#B7791F; --bad:#C0392B;
+  --radius:10px; --shadow:0 1px 2px rgba(16,24,40,.06),0 1px 3px rgba(16,24,40,.08);
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 "Segoe UI",system-ui,-apple-system,Roboto,Arial,sans-serif}
+button,input,select,textarea{font:inherit;color:inherit}
+header.top{display:flex;align-items:center;gap:16px;padding:10px 20px;background:var(--panel);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:20}
+.brand{font-weight:700;font-size:16px;display:flex;align-items:center;gap:8px;white-space:nowrap}
+.brand i{width:22px;height:22px;border-radius:6px;background:var(--accent);display:inline-block;position:relative}
+.brand i:after{content:"";position:absolute;inset:5px;border:2px solid #fff;border-right:none;border-bottom:none}
+.proj{flex:1;min-width:0}
+.proj input{border:1px solid transparent;background:transparent;padding:4px 8px;border-radius:6px;width:100%;max-width:420px;font-weight:600}
+.proj input:hover,.proj input:focus{border-color:var(--line);background:#fff;outline:none}
+.top .actions{display:flex;gap:8px}
+.btn{border:1px solid var(--line);background:#fff;padding:7px 12px;border-radius:8px;cursor:pointer;white-space:nowrap}
+.btn:hover{background:var(--soft)}
+.btn.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+.btn.primary:hover{filter:brightness(1.07)}
+.btn.sm{padding:4px 9px;font-size:12.5px}
+.btn.on{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
+.opt-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.opt{border:1px solid var(--line);border-radius:8px;background:#fff;padding:6px;cursor:pointer;text-align:left;font:inherit;color:var(--ink);display:flex;flex-direction:column;gap:3px;min-width:0}
+.opt:hover{border-color:var(--accent)}
+.opt.on{border-color:var(--accent);background:var(--accent-soft);box-shadow:inset 0 0 0 1px var(--accent)}
+.opt svg{width:100%;height:78px;display:block;background:#fff;border:1px solid var(--line);border-radius:5px}
+.opt b{font-size:12.5px}
+.opt small{display:block;color:var(--muted);font-size:11px;line-height:1.35}
+.opt small.bad{color:var(--bad)}
+.opt .opt-wait{height:78px;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:11.5px;border:1px dashed var(--line);border-radius:5px;background:var(--soft)}
+#optGrid{max-height:850px;overflow-y:auto}
+.ent-box{margin-top:12px;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:13px}
+.ent-box summary{cursor:pointer;font-weight:600}
+.door-list{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px}
+.door-flag{font-size:12px;color:var(--bad);margin:6px 0}
+.door-ok{font-size:12px;color:var(--muted);margin:6px 0}
+.opt-chk{display:flex;gap:6px;align-items:center;font-size:12.5px;color:var(--muted)}
+nav.steps{display:flex;gap:4px;padding:10px 20px;background:var(--panel);border-bottom:1px solid var(--line);overflow-x:auto}
+nav.steps button{border:none;background:none;padding:8px 14px;border-radius:999px;cursor:pointer;color:var(--muted);white-space:nowrap;display:flex;gap:8px;align-items:center}
+nav.steps button b{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:50%;background:var(--soft);font-size:12px}
+nav.steps button.active{background:var(--accent-soft);color:var(--accent);font-weight:600}
+nav.steps button.active b{background:var(--accent);color:#fff}
+main{padding:20px;max-width:1500px;margin:0 auto}
+section.step{display:none}
+section.step.active{display:block}
+.grid2{display:grid;grid-template-columns:380px 1fr;gap:20px;align-items:start}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:16px}
+.card h3{margin:0 0 4px;font-size:15px}
+.card h4{margin:16px 0 8px;font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
+.hint{color:var(--muted);font-size:12.5px;margin:0 0 10px}
+.row{display:flex;gap:10px;flex-wrap:wrap}
+.row>label{flex:1;min-width:110px}
+label.f{display:block;font-size:12.5px;color:var(--muted);margin-bottom:10px}
+label.f input,label.f select,label.f textarea{display:block;width:100%;margin-top:4px;padding:7px 9px;border:1px solid var(--line);border-radius:7px;background:#fff;color:var(--ink)}
+label.f textarea{font-family:Consolas,monospace;font-size:12px;min-height:90px}
+.seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;margin-bottom:12px}
+.seg button{flex:1;border:none;background:#fff;padding:7px 6px;cursor:pointer;font-size:13px}
+.seg button+button{border-left:1px solid var(--line)}
+.seg button.on{background:var(--accent);color:#fff}
+.canvas-wrap{position:relative;background:#fff;border:1px solid var(--line);border-radius:var(--radius);overflow:hidden;box-shadow:var(--shadow)}
+.canvas-wrap svg{user-select:none;-webkit-user-select:none;display:block;width:100%;height:calc(100vh - 230px);min-height:420px;touch-action:none;cursor:grab}
+.canvas-wrap svg.draw{cursor:crosshair}
+.canvas-tools{position:absolute;top:10px;left:10px;display:flex;gap:6px;flex-wrap:wrap}
+.plan-toolbar{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:10px 12px;margin-bottom:10px}
+.tb-group{display:flex;flex-wrap:wrap;gap:6px;align-items:center;min-width:0}
+.tb-label{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin-right:2px}
+.tb-select{padding:3px 6px;max-width:190px}
+.tb-danger{color:var(--bad)}
+.tb-help{flex-basis:100%;margin:0;font-size:12px;color:var(--muted)}
+.canvas-wrap #planSvg,.canvas-wrap #floorSvg{height:max(380px,calc(100vh - 340px))}
+#floorSvg .bel{cursor:move}
+#floorSvg.draw .bel{cursor:crosshair}
+.plan-toolbar:not(.editing) #addType,.plan-toolbar:not(.editing) #edAdd,.plan-toolbar:not(.editing) #edRot,.plan-toolbar:not(.editing) #edDup,.plan-toolbar:not(.editing) #edDel,.plan-toolbar:not(.editing) #edUndo{opacity:.45}
+.ed-hint{position:absolute;top:10px;left:10px;background:rgba(255,255,255,.95);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:12px;color:var(--muted);max-width:46%}
+.ed-hint:empty{display:none}
+.ed-hint.bad{border-color:#F0B8B0;color:var(--bad);background:#FFF5F4}
+#planSvg.editing{cursor:default}
+#planSvg.editing .furn,#planSvg.editing .zone{cursor:move}
+#planSvg.dragging,#planSvg.dragging *{cursor:grabbing!important}
+#planSvg.adding,#planSvg.adding *{cursor:crosshair!important}
+#planSvg.editing .bel{cursor:pointer}
+.seldel{position:absolute;z-index:5;background:#fff;color:var(--bad);border-color:#F0B8B0;box-shadow:var(--shadow);font-weight:600}
+.seldel:hover{background:#FFF1EF}
+.seldel[hidden]{display:none}
+.props{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0}
+.props label{font-size:11.5px;color:var(--muted)}
+.props input,.props select{display:block;width:100%;margin-top:3px;padding:5px 7px;border:1px solid var(--line);border-radius:6px;background:#fff;font-size:13px}
+.props .full{grid-column:1 / -1}
+.props .ro{font-size:13px;color:var(--ink);padding-top:4px}
+.canvas-stats{position:absolute;bottom:10px;left:10px;background:rgba(255,255,255,.94);border:1px solid var(--line);border-radius:8px;padding:8px 12px;font-size:12.5px}
+.canvas-stats b{font-size:14px}
+.status{position:absolute;top:10px;right:10px;background:#1B2430;color:#fff;font-size:12.5px;padding:6px 10px;border-radius:6px;max-width:50%}
+.status:empty{display:none}
+.styles{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px}
+.style-card{border:1px solid var(--line);border-radius:8px;padding:10px;cursor:pointer;background:#fff;text-align:left}
+.style-card b{display:block}
+.style-card span{font-size:12px;color:var(--muted)}
+.style-card.on{border-color:var(--accent);background:var(--accent-soft)}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:16px}
+.kpi{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:12px 14px}
+.kpi small{color:var(--muted);display:block;font-size:12px}
+.kpi b{font-size:20px;display:block;margin-top:2px}
+.kpi em{font-style:normal;font-size:12px;color:var(--muted)}
+.pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:600}
+.pill.ok{background:#E3F4EC;color:var(--ok)} .pill.warn{background:#FCF1DE;color:var(--warn)} .pill.bad{background:#FBE4E1;color:var(--bad)} .pill.rec{background:var(--accent-soft);color:var(--accent)}
+table.t{width:100%;border-collapse:collapse;font-size:13px}
+table.t th{text-align:left;font-weight:600;color:var(--muted);font-size:12px;border-bottom:1px solid var(--line);padding:7px 8px;background:#FAFBFC;position:sticky;top:0}
+table.t td{border-bottom:1px solid var(--soft);padding:7px 8px;vertical-align:middle}
+table.t td.n,table.t th.n{text-align:right;font-variant-numeric:tabular-nums}
+table.t input{width:72px;padding:4px 6px;border:1px solid var(--line);border-radius:6px;text-align:right}
+.cat-h td{background:#FAFBFC;font-weight:600;font-size:12px;letter-spacing:.02em}
+.sw{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px;border:1px solid rgba(0,0,0,.15)}
+.zrow.off td{color:#9AA5B1}
+.zrow .prod{font-size:12px;color:var(--muted);margin-top:2px}
+details summary{cursor:pointer;color:var(--accent);font-size:12px}
+details ul{margin:6px 0 0 16px;padding:0;font-size:12px;color:var(--muted)}
+.bench svg{width:100%;height:auto;display:block}
+.fitbar{height:12px;background:var(--soft);border-radius:999px;overflow:hidden;margin:8px 0}
+.fitbar i{display:block;height:100%}
+.xrow{display:grid;grid-template-columns:1.7fr repeat(4,1fr) 22px;gap:4px;align-items:center;margin-bottom:4px}
+.xrow.head{font-size:11px;color:var(--muted);margin-bottom:2px}
+.xrow input,.xrow select,.cgrp input,.cgrp select{width:100%;min-width:0;padding:4px 5px;border:1px solid var(--line);border-radius:6px;background:#fff;font-size:12.5px}
+.xrow .sw{width:8px;height:22px;border-radius:3px;margin:0;position:absolute}
+.xdel{border:none;background:none;cursor:pointer;color:var(--muted);font-size:15px;padding:0;line-height:1}
+.xdel:hover{color:var(--bad)}
+.cgrp{border:1px solid var(--line);border-radius:8px;padding:8px;margin-bottom:6px;background:#FCFCFD}
+.cgrp .r{display:grid;gap:4px;margin-bottom:4px;align-items:end}
+.cgrp label{font-size:11px;color:var(--muted)}
+.cgrp .ptsbox{display:block;font-size:11px;color:var(--muted);margin:2px 0}
+.cgrp .ptsbox textarea{display:block;width:100%;margin-top:4px;padding:5px 7px;border:1px solid var(--line);border-radius:6px;font-family:Consolas,monospace;font-size:12px;resize:vertical}
+.cgrp .meta{font-size:12px;color:var(--muted);display:flex;justify-content:space-between}
+table.stmt{width:100%;border-collapse:collapse;font-size:12.5px}
+table.stmt td{padding:4px 2px;border-bottom:1px solid var(--soft)}
+table.stmt td.n{text-align:right;font-variant-numeric:tabular-nums}
+table.stmt tr.tot td{font-weight:700;border-top:1px solid var(--line)}
+.import-box{display:flex;gap:10px;align-items:center;justify-content:space-between;border:1px dashed #9DB7E3;background:var(--accent-soft);border-radius:8px;padding:10px 12px;margin-bottom:12px}
+.import-box b{display:block;font-size:13px}.import-box span{display:block;font-size:12px;color:var(--muted)}
+.canvas-wrap.dropping{outline:3px dashed var(--accent);outline-offset:-6px}
+.imp-modal{position:fixed;inset:0;z-index:60;background:rgba(16,24,40,.45);display:flex;align-items:center;justify-content:center;padding:16px}
+.imp-modal[hidden]{display:none}
+.imp-card{background:var(--panel);border-radius:14px;box-shadow:0 20px 60px rgba(16,24,40,.3);width:min(1100px,100%);max-height:calc(100vh - 32px);display:flex;flex-direction:column;overflow:hidden}
+.imp-head{display:flex;justify-content:space-between;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)}
+.imp-head h3{margin:0;font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.imp-body{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:0;min-height:0;flex:1}
+.imp-prev{background:#F1F3F6;min-height:320px;display:flex}
+.imp-prev svg{width:100%;height:100%;min-height:320px;max-height:calc(100vh - 120px)}
+.imp-side{padding:14px 16px;overflow-y:auto;display:flex;flex-direction:column;gap:10px}
+.imp-status{margin:0;font-size:13px}.imp-status.bad{color:var(--bad)}
+.imp-row label{display:block;font-size:12.5px;color:var(--muted)}
+.imp-row input,.imp-row select{display:block;width:100%;margin-top:4px;padding:6px 8px;border:1px solid var(--line);border-radius:7px;background:#fff}
+.imp-row #impPage{display:inline-block;width:70px;margin:0 4px}
+.imp-row small,.imp-checks small{display:block;font-size:11.5px;color:var(--muted);margin-top:3px}
+.imp-checks{display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--soft);padding-top:10px}
+.imp-checks label{display:flex;gap:8px;align-items:center;font-size:13px}
+.imp-btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:auto;padding-top:8px}
+.imp-btns .btn[hidden]{display:none}
+@media (max-width:760px){.imp-body{grid-template-columns:1fr}.imp-prev,.imp-prev svg{min-height:240px;max-height:45vh}}
+.ai-fab{position:fixed;right:calc(18px + env(safe-area-inset-right,0px));bottom:calc(18px + env(safe-area-inset-bottom,0px));z-index:40;background:var(--accent);color:#fff;border:none;border-radius:999px;padding:11px 18px;font-weight:700;box-shadow:0 6px 18px rgba(31,95,191,.35);cursor:pointer}
+.ai-fab:hover{filter:brightness(1.08)}
+.ai-fab[hidden],.ai-panel[hidden]{display:none}
+.ai-panel{position:fixed;right:calc(14px + env(safe-area-inset-right,0px));bottom:calc(14px + env(safe-area-inset-bottom,0px));z-index:45;width:min(400px,calc(100vw - 28px));height:min(560px,calc(100vh - 100px));display:flex;flex-direction:column;background:var(--panel);border:1px solid var(--line);border-radius:14px;box-shadow:0 12px 40px rgba(16,24,40,.22);overflow:hidden}
+.ai-head{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid var(--line);background:var(--accent-soft)}
+.ai-head b{display:block;font-size:14px}.ai-head small{color:var(--muted);font-size:12px}
+.ai-log{flex:1;overflow-y:auto;padding:12px 14px;display:flex;flex-direction:column;gap:8px}
+.ai-status{margin:0;font-size:12.5px;color:var(--muted)}
+.ai-msg{max-width:88%;padding:8px 11px;border-radius:12px;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}
+.ai-msg.me{align-self:flex-end;background:var(--accent);color:#fff;border-bottom-right-radius:4px}
+.ai-msg.bot{align-self:flex-start;background:var(--soft);color:var(--ink);border-bottom-left-radius:4px}
+.ai-acts{font-size:12px;color:var(--muted)}.ai-acts:empty{display:none}.ai-acts+.ai-text:not(:empty){margin-top:6px}
+.ai-note{font-size:12px;color:var(--warn);align-self:center;text-align:center}
+.ai-chips{display:flex;gap:6px;overflow-x:auto;scrollbar-width:thin;padding:6px 14px;border-top:1px solid var(--soft)}
+.ai-chip{flex:none;border:1px solid var(--line);background:#fff;border-radius:999px;padding:4px 10px;font-size:12px;cursor:pointer;white-space:nowrap}
+.ai-chip:hover{background:var(--soft)}
+.ai-form{display:flex;gap:8px;padding:10px 14px;border-top:1px solid var(--line);align-items:flex-end}
+.ai-form textarea{flex:1;min-width:0;resize:none;padding:8px 10px;border:1px solid var(--line);border-radius:8px;font-size:13px}
+.ai-form .btn[hidden]{display:none}
+#toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom,0px));transform:translate(-50%,20px);background:var(--ink);color:#fff;padding:9px 14px;border-radius:8px;font-size:13px;opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;z-index:50;max-width:calc(100% - 32px)}
+#toast.show{opacity:1;transform:translate(-50%,0)}
+.warnbox{background:#FFF8EB;border:1px solid #F3D9A6;border-radius:8px;padding:10px 12px;font-size:13px;margin-bottom:12px}
+.warnbox:empty{display:none}
+.warnbox li{margin-left:14px}
+.legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;margin-top:10px}
+.foot{display:flex;justify-content:space-between;margin-top:20px}
+.tablewrap{max-height:60vh;overflow:auto;border:1px solid var(--line);border-radius:8px}
+.side-scroll{max-height:calc(100vh - 230px);overflow:auto}
+.zinfo{font-size:13px}
+.zinfo:empty{display:none}
+.export{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.export .btn{text-align:left;padding:10px 12px}
+.export .btn small{display:block;color:var(--muted);font-size:11.5px}
+.export .btn.primary small{color:#DCE7F8}
+.plan-grid{grid-template-columns:minmax(0,1fr) 360px}
+.grid2>*{min-width:0}
+@media (max-width: 960px){
+  .grid2,.plan-grid{grid-template-columns:minmax(0,1fr)}
+  .canvas-wrap svg{height:60vh;min-height:320px}
+  .side-scroll{max-height:none}
+  header.top{flex-wrap:wrap;padding:10px 16px}
+  main{padding:16px}
+  .top .actions{width:100%}
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand"><i></i>Workspace Planner</div>
+  <div class="proj"><input id="projName" aria-label="Project name"></div>
+  <div class="actions">
+    <div class="seg" style="margin:0" id="unitSeg"><button data-u="m">m / m²</button><button data-u="ft">ft / ft²</button></div>
+    <button class="btn" id="btnSave" title="Save project file">Save</button>
+    <button class="btn" id="btnLoad" title="Open project file">Open</button>
+    <input type="file" id="fileLoad" accept=".json" hidden>
+  </div>
+</header>
+<nav class="steps" id="steps">
+  <button data-s="1"><b>1</b>Floor plate</button>
+  <button data-s="2"><b>2</b>Workspace profile</button>
+  <button data-s="3"><b>3</b>Areas to include</button>
+  <button data-s="4"><b>4</b>Program &amp; fit</button>
+  <button data-s="5"><b>5</b>Layout &amp; export</button>
+</nav>
+
+<main>
+<!-- STEP 1 -->
+<section class="step" data-s="1">
+  <div class="grid2">
+    <div class="card side-scroll">
+      <h3>Floor plate</h3>
+      <p class="hint">Enter dimensions, trace over a sketch / scanned layout, or type coordinates.</p>
+      <div class="import-box">
+        <div><b>Import a drawing</b><span>PDF, DXF (CAD) or image. The outline, lifts, stairs, washrooms, shafts and columns are extracted for you to check.</span></div>
+        <button class="btn sm primary" data-import>Upload file</button>
+      </div>
+      <div class="seg" id="methodSeg"><button data-m="dims">Dimensions</button><button data-m="trace">Trace / draw</button><button data-m="coords">Coordinates</button></div>
+
+      <div data-panel="dims">
+        <label class="f">Shape
+          <select id="shape"><option value="rect">Rectangle</option><option value="L">L-shape</option><option value="U">U-shape</option><option value="T">T-shape</option></select>
+        </label>
+        <div class="row">
+          <label class="f">Length <span class="uL"></span><input type="number" step="0.1" id="dimL"></label>
+          <label class="f">Width <span class="uL"></span><input type="number" step="0.1" id="dimW"></label>
+        </div>
+        <div class="row" id="cutRow">
+          <label class="f">Cut-out length <span class="uL"></span><input type="number" step="0.1" id="dimA"></label>
+          <label class="f">Cut-out depth <span class="uL"></span><input type="number" step="0.1" id="dimB"></label>
+        </div>
+      </div>
+
+      <div data-panel="trace">
+        <ol class="hint" style="padding-left:18px">
+          <li>Upload a sketch, scan or PDF screenshot of your floor (optional — you can also draw on the grid).</li>
+          <li><b>Calibrate</b>: click two points of a known length and enter the real distance.</li>
+          <li><b>Outline</b>: click corners (edges snap orthogonal). Click the first point to close.</li>
+          <li>Add lifts, stairs, washrooms, shafts and columns under <b>Exclusions</b> below — draw them on the plan or type sizes.</li>
+        </ol>
+        <label class="f">Underlay image<input type="file" id="imgFile" accept="image/*"></label>
+        <div class="row" style="gap:6px;margin-bottom:10px">
+          <button class="btn sm" data-tool="calib">Calibrate</button>
+          <button class="btn sm" data-tool="outline">Outline</button>
+          <button class="btn sm" id="undoPt">Undo</button>
+          <button class="btn sm" id="clearTrace">Clear</button>
+        </div>
+        <div id="calibBox" class="row" style="display:none;align-items:flex-end">
+          <label class="f">Real distance <span class="uL"></span><input type="number" step="0.1" id="calibDist"></label>
+          <button class="btn sm primary" id="calibApply" style="margin-bottom:10px">Apply scale</button>
+        </div>
+        <label class="f">Image opacity<input type="range" min="0.1" max="1" step="0.05" id="imgOp" value="0.5"></label>
+      </div>
+
+      <div data-panel="coords">
+        <label class="f">Outline vertices (x, y) in <span class="uL2"></span>, one per line
+          <textarea id="ptsText" rows="8"></textarea></label>
+        <label class="f">Exclusions (x, y, w, d, type) one per line — type: <span id="exclTypeList"></span>
+          <textarea id="coresText" rows="4"></textarea></label>
+        <button class="btn sm primary" id="applyCoords">Apply coordinates</button>
+      </div>
+
+      <h4>Exclusions — not usable area</h4>
+      <p class="hint">Lifts, lift lobby, stairs, washrooms, shafts and critical rooms are taken out of the usable area and kept clear by the layout. Sizes and X/Y (top-left corner) are in <span class="uL2"></span>.</p>
+      <div id="exclList"></div>
+      <div class="row" style="gap:6px;margin:8px 0 4px">
+        <button class="btn sm" id="exclAdd">+ Add exclusion</button>
+        <button class="btn sm" data-tool="excl">Draw on plan</button>
+      </div>
+      <div class="row" style="gap:6px;margin-bottom:6px">
+        <button class="btn sm" id="exclPreset">Typical core (12 × 8 m)</button>
+        <button class="btn sm" id="exclCenter">Centre all</button>
+        <button class="btn sm" id="exclClear">Remove all</button>
+      </div>
+      <label class="opt-chk"><input type="checkbox" id="coreLock"> Keep stairs, lifts and washrooms here in every layout</label>
+      <p class="hint">Tick this for an existing building. When it is off, Balanced uses the positions drawn here and the other layouts in Step 5 each arrange them differently.</p>
+
+      <h4 style="display:flex;justify-content:space-between;align-items:center">Structural columns
+        <label style="display:flex;gap:6px;align-items:center;font-size:12px;text-transform:none;letter-spacing:0;color:var(--ink)"><input type="checkbox" id="colOn">Include</label></h4>
+      <p class="hint">Each column type has a material, shape, size and placement. Grid spacing is adjusted slightly so the grid ends on the outer walls. Furniture that clashes with a column is left out.</p>
+      <div id="colList"></div>
+      <div class="row" style="gap:6px;margin:8px 0 4px">
+        <button class="btn sm" id="colAdd">+ Add column type</button>
+        <button class="btn sm" data-tool="col">Place columns on plan</button>
+      </div>
+
+      <h4>Area statement</h4>
+      <div id="areaStmt"></div>
+
+      <h4>Main entrance</h4>
+      <div class="row">
+        <label class="f">Side<select id="entSide"><option value="S">Bottom</option><option value="N">Top</option><option value="W">Left</option><option value="E">Right</option></select></label>
+        <label class="f">Position along side<input type="range" min="0" max="1" step="0.05" id="entPos"></label>
+      </div>
+      <label class="f">Entrance style<select id="entStyle"></select></label>
+      <p class="hint">Reception, waiting and security are placed nearest the entrance; enclosed rooms go toward the core so open desks keep the daylight. The Balanced layout uses this entrance; the other layouts in Step 5 place their own relative to it.</p>
+    </div>
+    <div>
+      <div class="plan-toolbar" role="toolbar" aria-label="Floor plate toolbar">
+        <div class="tb-group">
+          <span class="tb-label">Edit</span>
+          <select id="exclDrawType" class="btn sm tb-select" title="Type of exclusion to draw" aria-label="Type of exclusion to draw"></select>
+          <button class="btn sm primary" data-tool="excl" title="Click two opposite corners on the plan">+ Draw exclusion</button>
+          <button class="btn sm" data-tool="col" title="Click on the plan to place columns">+ Place column</button>
+          <button class="btn sm" id="fRot" title="Rotate the selected exclusion 90° (R)">Rotate 90°</button>
+          <button class="btn sm" id="fDup" title="Duplicate the selection (Ctrl+D)">Duplicate</button>
+          <button class="btn sm tb-danger" id="fDel" title="Remove the selection (Del)">× Remove</button>
+          <button class="btn sm" id="fUndo" title="Undo (Ctrl+Z)">Undo</button>
+        </div>
+        <div class="tb-group">
+          <span class="tb-label">Import</span>
+          <button class="btn sm" data-import title="Upload a PDF, DXF or image of the floor plan">Upload PDF / CAD</button>
+        </div>
+        <div class="tb-group">
+          <span class="tb-label">View</span>
+          <button class="btn sm" data-fit="floor">Fit view</button>
+        </div>
+        <p class="tb-help">Click a lift, stair, washroom, shaft, room or column to select it · drag to move · drag the white handles to resize · <b>× Remove</b> or Del deletes it · drag empty space to pan · mouse wheel zooms</p>
+      </div>
+      <div class="canvas-wrap">
+        <svg id="floorSvg" xmlns="http://www.w3.org/2000/svg"></svg>
+        <div class="ed-hint" id="fHint"></div>
+        <button class="btn sm seldel" id="fSelDel" hidden>× Remove</button>
+        <div class="status" id="traceStatus"></div>
+        <div class="canvas-stats" id="floorStats"></div>
+      </div>
+    </div>
+  </div>
+  <div class="foot"><span></span><button class="btn primary" data-go="2">Next: Workspace profile →</button></div>
+</section>
+
+<!-- STEP 2 -->
+<section class="step" data-s="2">
+  <div class="grid2">
+    <div class="card side-scroll">
+      <h3>What kind of workspace?</h3>
+      <p class="hint">These answers drive every quantity in the program.</p>
+      <h4>Planning mode</h4>
+      <div class="seg" id="modeSeg"><button data-mode="hc">I know my headcount</button><button data-mode="area">Fit max people</button></div>
+      <div id="areaModeBox" class="warnbox" style="background:var(--accent-soft);border-color:#C8D8F3"></div>
+      <div class="row">
+        <label class="f">Headcount today<input type="number" id="hc" min="1"></label>
+        <label class="f">Growth buffer %<input type="number" id="growth" min="0" max="100"></label>
+      </div>
+      <h4>Work style</h4>
+      <div class="styles" id="styleCards"></div>
+      <label class="f">Desk-sharing ratio (desks per person) <b id="sharingVal"></b><input type="range" id="sharing" min="0.5" max="1" step="0.05"></label>
+      <h4>Leadership (in private cabins)</h4>
+      <div class="row">
+        <label class="f">CXO<input type="number" id="cxo" min="0"></label>
+        <label class="f">Director / VP<input type="number" id="dir" min="0"></label>
+        <label class="f">Manager / TL<input type="number" id="mgr" min="0"></label>
+      </div>
+      <h4>Benchmarks &amp; standards</h4>
+      <label class="f">Benchmark region<select id="region"></select></label>
+      <div class="row">
+        <label class="f">Target area / person (<span class="uA"></span>)<input type="number" step="0.1" id="density"></label>
+        <label class="f">Workstation size<select id="deskSize">
+          <option value="1.2x0.6">1200 × 600 mm</option><option value="1.35x0.6">1350 × 600 mm</option><option value="1.4x0.7">1400 × 700 mm</option>
+          <option value="1.5x0.75">1500 × 750 mm</option><option value="1.6x0.8">1600 × 800 mm</option></select></label>
+      </div>
+      <div class="row">
+        <label class="f">Circulation %<input type="number" id="circ" min="10" max="50"></label>
+        <label class="f">Main aisle (m)<input type="number" step="0.1" id="aisle" min="1.2" max="3"></label>
+        <label class="f">Room depth (m)<input type="number" step="0.1" id="roomDepth" min="3.6" max="8"></label>
+      </div>
+    </div>
+    <div>
+      <div class="kpis" id="profileKpis"></div>
+      <div class="card bench">
+        <h3>Global benchmarks — usable area per person</h3>
+        <p class="hint">Indicative ranges compiled from public industry guidance (BCO, JLL, CBRE, Cushman &amp; Wakefield, Knight Frank). Bars show typical range; the tick is the typical value.</p>
+        <div id="benchChart"></div>
+      </div>
+      <div class="card" style="margin-top:16px">
+        <h3>Best-practice planning metrics</h3>
+        <div class="tablewrap" style="max-height:none;border:none"><table class="t" id="practiceTable"></table></div>
+      </div>
+    </div>
+  </div>
+  <div class="foot"><button class="btn" data-go="1">← Back</button><button class="btn primary" data-go="3">Next: Areas to include →</button></div>
+</section>
+
+<!-- STEP 3 -->
+<section class="step" data-s="3">
+  <div class="card">
+    <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px">
+      <div><h3>Which areas do you want in this workspace?</h3>
+        <p class="hint" style="margin:0">Pre-selected using your headcount and work style. Change quantities, seats or sizes — or reset to the recommendation.</p></div>
+      <div class="row" style="gap:6px">
+        <button class="btn sm" id="selRec">Use recommended</button>
+        <button class="btn sm" id="selAll">Select all</button>
+        <button class="btn sm" id="selNone">Clear all</button>
+      </div>
+    </div>
+    <div class="tablewrap" style="max-height:none"><table class="t" id="zoneTable"></table></div>
+  </div>
+  <div class="foot"><button class="btn" data-go="2">← Back</button><button class="btn primary" data-go="4">Next: Program &amp; fit →</button></div>
+</section>
+
+<!-- STEP 4 -->
+<section class="step" data-s="4">
+  <div class="kpis" id="fitKpis"></div>
+  <div class="grid2" style="grid-template-columns:1fr 380px">
+    <div class="card">
+      <h3>Space program</h3>
+      <p class="hint">Net areas per zone, plus circulation, compared with the usable floor area.</p>
+      <div class="tablewrap"><table class="t" id="progTable"></table></div>
+    </div>
+    <div>
+      <div class="card">
+        <h3>Fit check</h3>
+        <div id="fitBox"></div>
+      </div>
+      <div class="card bench" style="margin-top:16px">
+        <h3>Your plan vs. benchmarks</h3>
+        <div id="benchChart2"></div>
+      </div>
+    </div>
+  </div>
+  <div class="foot"><button class="btn" data-go="3">← Back</button><button class="btn primary" data-go="5">Generate layout →</button></div>
+</section>
+
+<!-- STEP 5 -->
+<section class="step" data-s="5">
+  <div class="grid2 plan-grid">
+    <div>
+      <div class="plan-toolbar" id="editBar" role="toolbar" aria-label="Plan toolbar">
+        <div class="tb-group">
+          <span class="tb-label">Edit</span>
+          <button class="btn sm" id="edMode" title="Lock or unlock editing (E)">Lock layout</button>
+          <select id="addType" class="btn sm tb-select" title="Type of area to add" aria-label="Type of area to add"></select>
+          <button class="btn sm primary" id="edAdd" title="Drag a rectangle on the plan, or click to place a default size (A)">+ Add area</button>
+          <button class="btn sm" id="edRot" title="Rotate the selected object 90° (R)">Rotate 90°</button>
+          <button class="btn sm" id="edDup" title="Duplicate the selected object (Ctrl+D)">Duplicate</button>
+          <button class="btn sm tb-danger" id="edDel" title="Remove the selected object (Del)">× Remove</button>
+          <button class="btn sm" id="edUndo" title="Undo (Ctrl+Z)">Undo</button>
+        </div>
+        <div class="tb-group">
+          <span class="tb-label">Layout</span>
+          <button class="btn sm" id="layRotL" title="Rotate the whole layout 90° anticlockwise">⟲ Rotate</button>
+          <button class="btn sm" id="layRotR" title="Rotate the whole layout 90° clockwise">Rotate ⟳</button>
+          <button class="btn sm" id="regen" title="Rebuild the layout from your inputs (discards manual edits)">Regenerate</button>
+        </div>
+        <div class="tb-group">
+          <span class="tb-label">View</span>
+          <button class="btn sm" data-fit="plan">Fit view</button>
+          <button class="btn sm on" id="tglFurn">Furniture</button>
+          <button class="btn sm on" id="tglLabels">Labels</button>
+        </div>
+        <p class="tb-help">Click an object to select it · drag it to move · <b>× Remove</b> or Del deletes it · drag empty space to pan · mouse wheel zooms</p>
+      </div>
+      <div class="canvas-wrap">
+        <svg id="planSvg" xmlns="http://www.w3.org/2000/svg"></svg>
+        <div class="ed-hint" id="edHint"></div>
+        <button class="btn sm seldel" id="selDel" hidden>× Remove</button>
+        <div class="canvas-stats" id="planStats"></div>
+      </div>
+      <div class="legend" id="legend"></div>
+    </div>
+    <div class="side-scroll">
+      <div class="card">
+        <h3>Export</h3>
+        <p class="hint">PDF report for presentations; DXF opens in AutoCAD, DraftSight, LibreCAD, BricsCAD for editing.</p>
+        <div class="export">
+          <button class="btn primary" id="expPdf">PDF report<small>Plan + program + BOQ</small></button>
+          <button class="btn" id="expDxf">DXF (CAD)<small>Layered, editable</small></button>
+          <button class="btn" id="expCsv">BOQ (CSV)<small>Opens in Excel</small></button>
+          <button class="btn" id="expSvg">SVG drawing<small>Vector image</small></button>
+        </div>
+      </div>
+      <div class="card" id="optCard" style="margin-top:16px">
+        <h3>Layout options</h3>
+        <p class="hint">Ten layouts from the same inputs, each with its own entrance, stairs, lifts and washrooms, corridors and rooms. Click one to use it.</p>
+        <div class="opt-grid" id="optGrid"></div>
+        <details class="ent-box" id="entBox"><summary>Entrance</summary><div id="entFields"></div></details>
+        <label class="f" style="margin:12px 0 8px">Code check preset
+          <select id="optCode"></select>
+        </label>
+        <label class="opt-chk"><input type="checkbox" id="optSprk"> Floor is sprinklered (longer travel distance allowed)</label>
+        <label class="opt-chk"><input type="checkbox" id="optCoreLock"> Keep stairs, lifts and washrooms as drawn in Step 1</label>
+      </div>
+      <div class="warnbox" id="planWarn" style="margin-top:16px"></div>
+      <div class="card zinfo" id="zoneInfo" style="margin-top:16px"></div>
+      <div class="card" style="margin-top:16px">
+        <h3>Furniture BOQ</h3>
+        <p class="hint">Quantities counted from the generated layout.</p>
+        <div id="boqBox"></div>
+      </div>
+    </div>
+  </div>
+  <div class="foot"><button class="btn" data-go="4">← Back</button><span></span></div>
+</section>
+</main>
+
+<script src="data.js"></script>
+<script src="engine.js"></script>
+<script src="arch.js"></script>
+<script src="export.js"></script>
+<button class="ai-fab" id="aiFab" title="Ask the AI assistant to change the plan">Ask AI</button>
+<aside class="ai-panel" id="aiPanel" hidden aria-label="AI layout assistant">
+  <div class="ai-head"><div><b>Layout assistant</b><small>Change areas, exclusions and columns by typing</small></div><button class="btn sm" id="aiClose" aria-label="Close assistant">Close</button></div>
+  <div class="ai-log" id="aiLog"><p class="ai-status" id="aiStatus">Loading…</p></div>
+  <div class="ai-chips" id="aiChips"></div>
+  <form class="ai-form" id="aiForm">
+    <textarea id="aiInput" rows="2" placeholder="e.g. Move Meeting Room 3 to x 12, y 4 and make it 5 × 3 m"></textarea>
+    <button class="btn primary" id="aiSend" type="submit">Send</button>
+    <button class="btn" id="aiStop" type="button" hidden>Stop</button>
+  </form>
+</aside>
+<input type="file" id="impFile" accept=".pdf,.dxf,.dwg,.png,.jpg,.jpeg,.webp,.xlsx" hidden>
+<div class="imp-modal" id="impModal" hidden role="dialog" aria-modal="true" aria-labelledby="impTitle">
+  <div class="imp-card">
+    <div class="imp-head"><h3 id="impTitle">Import drawing</h3><button class="btn sm" id="impCancel">Cancel</button></div>
+    <div class="imp-body">
+      <div class="imp-prev"><svg id="impSvg" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid meet"></svg></div>
+      <div class="imp-side">
+        <p class="imp-status" id="impStatus">Reading…</p>
+        <div class="imp-row" id="impPageRow" hidden><label>Page <input id="impPage" type="number" min="1" value="1"> of <span id="impPageMax">1</span></label></div>
+        <div class="imp-row" id="impUnitsRow" hidden><label>Drawing units
+          <select id="impUnits"><option value="0.001">Millimetres</option><option value="0.01">Centimetres</option><option value="1">Metres</option><option value="0.0254">Inches</option><option value="0.3048">Feet</option></select></label></div>
+        <div class="imp-row" id="impOutlineRow" hidden><label>Floor outline<select id="impOutline"></select></label></div>
+        <div class="imp-row" id="impScaleRow" hidden><label>Real width of the floor outline (<span class="uL2"></span>)<input id="impWidth" type="number" step="0.1" min="1" placeholder="e.g. 50"></label>
+          <small>Left wall to right wall. Read it from a dimension line on the drawing.</small></div>
+        <div class="imp-checks">
+          <label><input type="checkbox" id="impOut" checked> Floor outline</label>
+          <label><input type="checkbox" id="impEx" checked> Exclusions (<span id="impExN">0</span>)</label>
+          <small id="impTypes"></small>
+          <label><input type="checkbox" id="impCol" checked> Columns (<span id="impColN">0</span>)</label>
+        </div>
+        <p class="hint" style="margin:6px 0 0">Applying replaces the current floor outline, exclusions and columns. Undo in Step 1 reverses it.</p>
+        <div class="imp-btns">
+          <button class="btn" id="impAiBtn" hidden>Read with AI</button>
+          <button class="btn" id="impStop" hidden>Stop</button>
+          <button class="btn" id="impUnderlay" hidden>Use as underlay only</button>
+          <button class="btn primary" id="impApply" disabled>Apply to floor plate</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+<script src="app.js"></script>
+<script src="assistant.js"></script>
+<script src="import.js"></script>
+</body>
+</html>
