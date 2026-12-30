@@ -29,7 +29,7 @@ const quiet = !process.argv.includes('--full');   // --full prints every value t
     out.dxfCad = exportDXF(PLAN, S, { layers: 'cad' }).length; out.svg = exportSVGLayered(PLAN, S, fitVB(PLAN.bb, 2)).length;
     // assistant gate: push a room into a corridor → rejected; widen a corridor via apply_patch → accepted
     const tool = n => AI_TOOLS.find(t => t.name === n);
-    const k = PLAN.corridors.findIndex(c => c.w < c.h), cr = PLAN.corridors[k];
+    const left = (q, c) => q.enclosed && Math.abs(q.rect.x + q.rect.w - c.x) < 0.02 && Math.min(q.rect.y + q.rect.h, c.y + c.h) - Math.max(q.rect.y, c.y) > 1, k = PLAN.corridors.findIndex(c => c.w < c.h && PLAN.zones.some(q => left(q, c))), cr = PLAN.corridors[k];   // a vertical corridor with a room on its left
     const zj = PLAN.zones.findIndex(q => q.enclosed && Math.abs(q.rect.x + q.rect.w - cr.x) < 0.02 && Math.min(q.rect.y + q.rect.h, cr.y + cr.h) - Math.max(q.rect.y, cr.y) > 1);
     try { tool('edit_area').execute({ id: zj, dx: 0.8 }); out.gate = 'accepted?!'; } catch (e) { out.gate = e.message.slice(0, 120); }
     out.gateRestored = PLAN.zones[zj] && Math.abs(PLAN.zones[zj].rect.x + PLAN.zones[zj].rect.w - cr.x) < 0.02;
@@ -156,6 +156,18 @@ const quiet = !process.argv.includes('--full');   // --full prints every value t
   }, JSON.stringify(FIX.default_office()));
   ok(c3.typical === 'vary' && c3.own === 'fixed' && c3.step1, 'an older project keeps a real core in place; the ready-made one may move', c3);
   ok(c3.off === 'vary' && c3.undo === 'fixed' && c3.ai[0] === 'vary' && c3.ai[1] === 'vary' && c3.ai[2] === 8, 'the setting can be undone and is available to the assistant', c3);
+  // ---- floors ----
+  await page.reload({ waitUntil: 'load' }); await page.evaluate(() => go(5)); await tiles();
+  const tabs = () => page.evaluate(() => ({ names: [...document.querySelectorAll('#floorTabs button')].map(b => b.innerText), on: document.querySelector('#floorTabs .on').innerText, kind: PLAN && PLAN.floorKind || 'office', sig: PLAN.sig === planSig(), del: document.querySelector('#floorDel').disabled }));
+  const press = async sel => { await page.click(sel); await new Promise(r => setTimeout(r, 200)); return tabs(); };
+  const checked = () => page.waitForFunction(() => document.querySelector('#floorCheck').innerText.includes('loor'), { timeout: 60000 });
+  const f0 = await tabs(); ok(f0.names.join() === 'Ground floor,Floor 1,Terrace' && f0.on === 'Floor 1', 'a new project has three floors with Floor 1 open', f0);
+  await checked(); const chk = await page.evaluate(() => document.querySelector('#floorCheck').innerText); ok(/Floors connected/.test(chk), 'the floor bar reports that the floors connect', chk);
+  const f1 = await press('[data-floor="ground"]'); await page.evaluate(() => document.querySelector('#floorBar').scrollIntoView()); await page.screenshot({ path: '/tmp/wp_ground.png' }); ok(f1.kind === 'ground' && f1.sig && await page.evaluate(() => /GATE/.test(document.querySelector('#planSvg').textContent)), 'the ground floor opens and shows the gate', f1);
+  const f2 = await press('[data-floor="terrace"]'); await page.screenshot({ path: '/tmp/wp_terrace.png' }); ok(f2.kind === 'terrace' && f2.sig && await page.evaluate(() => /PARAPET/.test(document.querySelector('#planSvg').textContent) && document.querySelector('#optCard').style.display === 'none'), 'the terrace opens and shows the parapet', f2);
+  const f3 = await press('#floorAdd'), f4 = await press('#floorDup'), f5 = await press('#floorDown'), f6 = await press('#floorDel'), f7 = await press('#floorUndo');
+  ok(f3.on === 'Floor 2' && f3.names.length === 4 && f4.names.length === 5 && f5.names.indexOf(f5.on) === f4.names.indexOf(f4.on) - 1 && f6.names.length === 4 && f7.names.join() === f5.names.join() && f7.sig, 'add, duplicate, move, remove and undo work from the floor bar', [f3, f4, f5, f6, f7].map(x => x.names.join()));
+  const last = await page.evaluate(() => { while (S.floors.length > 1) document.querySelector('#floorDel').click(); return { n: S.floors.length, off: document.querySelector('#floorDel').disabled, plan: !!PLAN }; }); ok(last.n === 1 && last.off && last.plan, 'the last floor cannot be removed', last);
   ok(!errs.length, 'no page errors', errs);
   console.log(`\n${failed.length ? '✗' : '✓'} ${pass} browser checks passed, ${failed.length} failed`);
   await browser.close();

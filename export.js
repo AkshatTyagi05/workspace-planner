@@ -10,7 +10,8 @@ const isEntrance = d => d.kind === 'entry' || d.kind === 'vestibule' || d.kind =
 const entranceMark = (plan, r) => typeof archEntranceMark === 'function' ? archEntranceMark(plan, r) : plan.ent;
 
 /* ---------------- PDF ---------------- */
-function exportPDF(plan, S) {
+/* floors: every floor of the building ({ id, name, kind, plan }); adds a layout sheet and a BOQ per floor and a sheet with the checks between them */
+function exportPDF(plan, S, floors) {
   const OT = v => (v === ((S.arch && S.arch.variant) || 'balanced') && plan.arch && plan.arch.cfg && plan.arch.cfg.variant === v) ? plan : OPT.plans[v];
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a3' });
@@ -19,15 +20,25 @@ function exportPDF(plan, S) {
   const dateStr = new Date().toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 
   // ---- Sheet 1: layout (A3 landscape) ----
+  const layoutSheet = (plan, S) => {
+  const pr = plan.prog, P = pr.P, b = plan.bb, fb = plan.floorKind ? floorBox(plan) : b;
   const PW = 420, PH = 297, M = 12, TB = 95;            // title block width
   const areaW = PW - 2 * M - TB - 6, areaH = PH - 2 * M - 14;
   const scales = [50, 75, 100, 125, 150, 200, 250, 300, 400, 500, 750, 1000, 1500, 2000];
-  const scale = scales.find(s => b.w * 1000 / s <= areaW && b.h * 1000 / s <= areaH) || 2000;
+  const scale = scales.find(s => fb.w * 1000 / s <= areaW && fb.h * 1000 / s <= areaH) || 2000;
   const k = 1000 / scale;                                // mm per metre
-  const ox = M + (areaW - b.w * k) / 2 - b.x * k, oy = M + 4 + (areaH - b.h * k) / 2 - b.y * k;
+  const ox = M + (areaW - fb.w * k) / 2 - fb.x * k, oy = M + 4 + (areaH - fb.h * k) / 2 - fb.y * k;
   const X = x => ox + x * k, Y = y => oy + y * k;
 
   doc.setLineWidth(0.5); doc.setDrawColor(27, 36, 48); doc.rect(M - 4, M - 4, PW - 2 * M + 8, PH - 2 * M + 8);
+  const shapes = plan.floorKind ? floorShapes(plan) : [], drawShapes = l => l.forEach(s => {   // site, parapet, bulkhead, pergola
+    if (s.text != null) { doc.setFont('helvetica', 'bold'); doc.setFontSize(clamp(s.size * k * 2.4, 4.5, 8)); doc.setTextColor(...hexRGB(s.color)); doc.text(ascii(s.text), X(s.at[0]), Y(s.at[1]), { align: 'center', baseline: 'middle', angle: s.rot ? 90 : 0 }); return; }
+    doc.setDrawColor(...hexRGB(s.color)); doc.setLineWidth(Math.max(0.15, s.w * k)); if (s.dash) doc.setLineDashPattern([1.4, 0.8], 0);
+    if (s.fill) { doc.setFillColor(...hexRGB(s.fill)); const r = bbox(s.pts); doc.rect(X(r.x), Y(r.y), r.w * k, r.h * k, 'FD'); }
+    else for (let i = 0; i + (s.closed ? 0 : 1) < s.pts.length; i++) { const q = s.pts[(i + 1) % s.pts.length]; doc.line(X(s.pts[i][0]), Y(s.pts[i][1]), X(q[0]), Y(q[1])); }
+    doc.setLineDashPattern([], 0);
+  });
+  drawShapes(shapes.filter(s => s.fill));
   // corridors
   doc.setFillColor(244, 245, 247);
   plan.corridors.forEach(c => doc.rect(X(c.x), Y(c.y), c.w * k, c.h * k, 'F'));
@@ -91,6 +102,7 @@ function exportPDF(plan, S) {
   // outline
   doc.setDrawColor(27, 36, 48); doc.setLineWidth(0.9);
   plan.pts.forEach((p, i) => { const q = plan.pts[(i + 1) % plan.pts.length]; doc.line(X(p[0]), Y(p[1]), X(q[0]), Y(q[1])); });
+  drawShapes(shapes.filter(s => !s.fill));
   // entrance: the foyer walls and the opening in the outline are drawn over it
   if (AR) {
     const LY = archLayers(plan).openings, ln = (l, w) => { doc.setLineWidth(w); doc.line(X(l.x1), Y(l.y1), X(l.x2), Y(l.y2)); };
@@ -113,7 +125,7 @@ function exportPDF(plan, S) {
     else { doc.text(ascii(z.label), cx, cy - fs * 0.2, opts); doc.setFont('helvetica', 'normal'); doc.setFontSize(fs * 0.8); doc.text(ascii(sub), cx, cy + fs * 0.32, opts); }
   });
   // entrance
-  const e = AR ? entranceMark(plan, 3 / k) : plan.ent; doc.setFillColor(31, 95, 191); doc.circle(X(e[0]), Y(e[1]), 3, 'F'); doc.setTextColor(255, 255, 255); doc.setFont('helvetica', 'bold'); doc.setFontSize(8); doc.text('E', X(e[0]), Y(e[1]), { align: 'center', baseline: 'middle' });
+  if (plan.floorKind !== 'terrace') { const e = AR ? entranceMark(plan, 3 / k) : plan.ent; doc.setFillColor(31, 95, 191); doc.circle(X(e[0]), Y(e[1]), 3, 'F'); doc.setTextColor(255, 255, 255); doc.setFont('helvetica', 'bold'); doc.setFontSize(8); doc.text('E', X(e[0]), Y(e[1]), { align: 'center', baseline: 'middle' }); }
   // overall dimensions
   doc.setTextColor(94, 107, 122); doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setDrawColor(94, 107, 122); doc.setLineWidth(0.15);
   const dimY = Y(b.y) - 5, dimX = X(b.x) - 5, Lstr = v => unitFt ? `${(v / 0.3048).toFixed(1)} ft` : `${v.toFixed(2)} m`;
@@ -159,12 +171,25 @@ function exportPDF(plan, S) {
   if (AR && (AR.envelope.balconies || []).length && yy <= PH - M - 18) { yy += 4.4; doc.setFillColor(238, 243, 232); doc.setDrawColor(91, 127, 58); doc.rect(tx, yy - 2.6, 4, 3, 'FD'); doc.text('Balcony / terrace (outside usable area)', tx + 6, yy); }
   doc.setFontSize(7); doc.setTextColor(94, 107, 122);
   doc.text(doc.splitTextToSize('Solid outline = enclosed room. Dashed outline = open zone. Verify against site survey, fire egress and local codes.', TB - 4), tx, PH - M - 6);
+  };
+  const multi = floors && floors.length > 1, named = f => ({ ...S, project: { ...S.project, name: `${S.project.name || 'Workspace'} - ${f.name}` } });
+  if (multi) floors.forEach((f, i) => { if (i) doc.addPage('a3', 'landscape'); layoutSheet(f.plan, { ...named(f), profile: { ...S.profile, ...flPeopleOf(S, floorList(S).find(x => x.id === f.id)) } }); }); else layoutSheet(plan, S);
+  const AR = plan.arch, open = multi ? floors.find(f => f.plan === plan) : null;
 
   // ---- Sheet 2: summary & benchmarks (A4 portrait) ----
   doc.addPage('a4', 'portrait');
   const head = (t, sub) => { doc.setFont('helvetica', 'bold'); doc.setFontSize(16); doc.setTextColor(27, 36, 48); doc.text(t, 14, 18); doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(94, 107, 122); doc.text(ascii(sub), 14, 24); };
   const th = { fillColor: [31, 95, 191], textColor: 255, fontStyle: 'bold' };
-  head('Workspace Planning Summary', `${S.project.name}  |  ${dateStr}`);
+  if (multi) {
+    const r = floorStackReport(floors);
+    head('Floors of the Building', `${S.project.name}  |  ${dateStr}`);
+    doc.autoTable({ startY: 30, head: [['Level', 'Floor', 'Kind', 'Desks', 'Rooms', 'Stairs / lifts reached', 'Issues']], headStyles: th, styles: { fontSize: 9 }, body: floors.map((f, i) => [f.level, ascii(f.name), FLOOR_KINDS[f.kind], f.plan.desksPlaced, f.plan.zones.filter(z => z.enclosed).length, `${r.floors[i].stairs} / ${r.floors[i].lifts}`, r.errors.filter(e => e.floor === f.id).length]) });
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(12); doc.setTextColor(27, 36, 48); doc.text('Checks between floors', 14, doc.lastAutoTable.finalY + 12);
+    const rows = [...r.errors.map(e => ['Error', ascii(e.msg)]), ...r.warnings.map(e => ['Note', ascii(e.msg)])];
+    doc.autoTable({ startY: doc.lastAutoTable.finalY + 16, head: [['Severity', 'Detail']], headStyles: th, styles: { fontSize: 8 }, columnStyles: { 0: { cellWidth: 20 } }, body: rows.length ? rows : [['OK', 'Stairs and lifts line up and every floor is reached from the ground entrance.']] });
+    doc.addPage('a4', 'portrait');
+  }
+  head('Workspace Planning Summary', `${S.project.name}${open ? ' - ' + open.name : ''}  |  ${dateStr}`);
   const bm = BENCH.find(x => x.id === S.profile.region);
   const status = pr.densityProg < bm.lo ? 'Denser than benchmark' : pr.densityProg > bm.hi ? 'More generous than benchmark' : 'Within benchmark';
   doc.autoTable({ startY: 30, head: [['Metric', 'Value', 'Benchmark / note']], headStyles: th, styles: { fontSize: 9 }, body: [
@@ -215,13 +240,14 @@ function exportPDF(plan, S) {
 
   // ---- Sheet 4+: furniture BOQ ----
   doc.addPage('a4', 'portrait');
-  head('Furniture Bill of Quantities', 'Counted from the generated layout; product lines mapped from the requirements matrix');
-  const items = boq(plan), rows = [];
+  head(`Furniture Bill of Quantities${open ? ' - ' + ascii(open.name) : ''}`, 'Counted from the generated layout; product lines mapped from the requirements matrix');
+  const items = boq(plan), boqRows = items => { const rows = [];
   let cur = '';
   items.forEach(i => {
-    if (i.zid !== cur) { cur = i.zid; const z = ZONES.find(x => x.id === cur); rows.push([{ content: ascii(`${cur}  ${z.name}`), colSpan: 3, styles: { fillColor: [238, 241, 245], fontStyle: 'bold' } }]); }
+    if (i.zid !== cur) { cur = i.zid; const z = ZONES.find(x => x.id === cur) || BOQ_OTHER; rows.push([{ content: ascii(`${cur}  ${z.name}`), colSpan: 3, styles: { fillColor: [238, 241, 245], fontStyle: 'bold' } }]); }
     rows.push([ascii(i.name), `${i.dims} mm`, { content: i.qty, styles: { halign: 'right' } }]);
   });
+  return rows; }, rows = boqRows(items);
   doc.autoTable({ startY: 30, head: [['Product', 'Nominal size', 'Qty']], headStyles: th, styles: { fontSize: 8.5 }, body: rows });
   doc.setFont('helvetica', 'bold'); doc.setFontSize(12); doc.setTextColor(27, 36, 48);
   doc.text('Zone specifications', 14, doc.lastAutoTable.finalY + 12);
@@ -229,6 +255,11 @@ function exportPDF(plan, S) {
   doc.autoTable({ startY: doc.lastAutoTable.finalY + 16, head: [['Zone', 'Product lines', 'Key dimensions & specifications']], headStyles: th, styles: { fontSize: 7.5, cellPadding: 1.6 },
     columnStyles: { 0: { cellWidth: 36 }, 1: { cellWidth: 70 } },
     body: ZONES.filter(z => used.includes(z.id)).map(z => [ascii(`${z.id} ${z.name}`), ascii(z.prod.map(p => '- ' + p).join('\n')), ascii(z.spec)]) });
+
+  if (multi) floors.filter(f => f !== open).forEach(f => {
+    const l = boq(f.plan); if (!l.length) return; doc.addPage('a4', 'portrait'); head(`Furniture Bill of Quantities - ${ascii(f.name)}`, 'Counted from the generated layout of this floor');
+    doc.autoTable({ startY: 30, head: [['Product', 'Nominal size', 'Qty']], headStyles: th, styles: { fontSize: 8.5 }, body: boqRows(l) });
+  });
 
   // ---- Architectural checks & metrics (when the architectural layer ran) ----
   if (AR && AR.diag && AR.metrics) {
@@ -309,6 +340,7 @@ function exportDXF(plan, S, opts) {
     layers.clear(); m.forEach((c, n) => layers.set(n, c));
   } else if (AR) [['ENTRANCE', 5], ['DOORS', 2], ['WINDOWS', 4], ['BALCONY', 3], ['CIRCULATION', 9], ['DIMENSIONS', 1]].forEach(([n, c]) => layers.set(n, c));
 
+  if (plan.floorKind) floorShapes(plan).forEach(s => { if (!layers.has(s.layer)) layers.set(s.layer, { SITE: 32, PARAPET: 3, BULKHEAD: 7, PERGOLA: 30, DRAINAGE: 4 }[s.layer]); });
   add(0, 'SECTION', 2, 'HEADER', 9, '$ACADVER', 1, 'AC1009', 9, '$INSUNITS', 70, 4, 9, '$EXTMIN', 10, X(b.x), 20, '0.0', 9, '$EXTMAX', 10, X(b.x + b.w), 20, mm(b.h), 0, 'ENDSEC');
   add(0, 'SECTION', 2, 'TABLES');
   add(0, 'TABLE', 2, 'LTYPE', 70, 2);
@@ -364,7 +396,8 @@ function exportDXF(plan, S, opts) {
       if (f.sh === 'c') circle(L, f.cx, f.cy, f.r); else rect(L, f);
     });
   });
-  const e = AR ? entranceMark(plan, 0.5) : plan.ent, EL = AR ? 'ENTRANCE' : 'A-ANNO-TEXT'; circle(EL, e[0], e[1], 0.5); text(EL, e[0], e[1], 0.4, 'E');
+  if (plan.floorKind !== 'terrace') { const e = AR ? entranceMark(plan, 0.5) : plan.ent, EL = AR ? 'ENTRANCE' : 'A-ANNO-TEXT'; circle(EL, e[0], e[1], 0.5); text(EL, e[0], e[1], 0.4, 'E'); }
+  if (plan.floorKind) floorShapes(plan).forEach(s => s.text != null ? text(s.layer, s.at[0], s.at[1], s.size, s.text, s.rot ? 90 : 0) : poly(s.layer, s.pts, s.closed));
   text('A-ANNO-TEXT', b.x, b.y - 1.5, 0.6, `${S.project.name} - Workspace planning layout - ${plan.prog.P.hc} people - ${plan.desksPlaced} desks`);
   // ---- architectural layers ----
   if (AR) {
@@ -407,7 +440,7 @@ function exportDXF(plan, S, opts) {
 function exportCSV(plan) {
   const q = s => `"${String(s).replace(/"/g, '""')}"`;
   const lines = [['Zone ID', 'Zone', 'Product', 'Nominal size (mm)', 'Qty', 'Zone specification'].map(q).join(',')];
-  boq(plan).forEach(i => { const z = ZONES.find(x => x.id === i.zid); lines.push([i.zid, z.name, i.name, i.dims, i.qty, z.spec].map(q).join(',')); });
+  boq(plan).forEach(i => { const z = ZONES.find(x => x.id === i.zid) || BOQ_OTHER; lines.push([i.zid, z.name, i.name, i.dims, i.qty, z.spec].map(q).join(',')); });
   return '﻿' + lines.join('\r\n');
 }
 
@@ -456,10 +489,48 @@ function exportSVGLayered(plan, S, vb) {
     labels += `<g${rot}><text x="${x3(r.x + r.w / 2)}" y="${x3(r.y + r.h / 2 - fs * 0.15)}" font-size="${x3(fs)}" text-anchor="middle" font-weight="700" fill="#1B2430">${e(z.label)}</text><text x="${x3(r.x + r.w / 2)}" y="${x3(r.y + r.h / 2 + fs)}" font-size="${x3(fs * 0.8)}" text-anchor="middle" fill="#3A4552">${e(sub)}</text></g>`;
   });
   const er = Math.max(b.w, b.h) / 60, en = AR ? entranceMark(plan, er) : plan.ent, mark = `<circle cx="${x3(en[0])}" cy="${x3(en[1])}" r="${x3(er)}" fill="#1F5FBF"/><text x="${x3(en[0])}" y="${x3(en[1])}" font-size="${x3(er * 1.1)}" fill="#fff" text-anchor="middle" dominant-baseline="central" font-weight="700">E</text>`;
-  if (AR) entr += mark; else labels += mark;
+  if (plan.floorKind !== 'terrace') { if (AR) entr += mark; else labels += mark; }
+  const extra = plan.floorKind ? [...new Set(floorShapes(plan).map(s => s.layer))].map(n => L(n, floorSVG(plan, n))).join('') : '';
   return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" viewBox="${vb.map(x3).join(' ')}" width="${x3(vb[2] * 20)}" height="${x3(vb[3] * 20)}" font-family="Arial, sans-serif">`
     + L('ZONES', zones) + L('CIRCULATION', circ) + L('BALCONY', bal) + L('FURNITURE', furn) + L('CORES', cores) + L('COLUMNS', cols)
-    + L('WALLS', walls) + L('WINDOWS', win) + (AR ? L('ENTRANCE', entr) : '') + L('DOORS', doors) + L('DIMENSIONS', dims) + L('LABELS', labels) + '</svg>';
+    + L('WALLS', walls) + L('WINDOWS', win) + (AR ? L('ENTRANCE', entr) : '') + L('DOORS', doors) + L('DIMENSIONS', dims) + L('LABELS', labels) + extra + '</svg>';
+}
+
+/* ---------------- All floors in one file: each floor keeps its own set of layers ---------------- */
+/* Floors stand side by side from the lowest to the highest; dx is the shift of each one to the right */
+function floorOffsets(floors) {
+  let x = 0; return floors.map((f, i) => { const b = floorBox(f.plan); if (!i) { x = b.x + b.w + 8; return 0; } const dx = arR2(x - b.x); x = dx + b.x + b.w + 8; return dx; });
+}
+/* layer prefix from the floor id: R12 allows A-Z 0-9 $ - _ and 31 characters */
+function floorPrefixes(floors) {
+  const used = new Set(); return floors.map(f => { const b = f.id.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 10) || 'FLOOR'; let p = b, n = 2; while (used.has(p)) p = b.slice(0, 8) + n++; used.add(p); return p + '_'; });
+}
+const floorNamed = (S, f) => ({ ...S, project: { ...S.project, name: `${S.project.name || 'Workspace'} - ${f.name}` } });
+function exportDXFFloors(floors, S, opts) {
+  const pre = floorPrefixes(floors), dx = floorOffsets(floors), layers = [], ents = []; let head = null, x0 = Infinity, x1 = -Infinity, y1 = 0;
+  floors.forEach((f, i) => {
+    const t = exportDXF(f.plan, floorNamed(S, f), opts).split('\r\n'), g = []; for (let k = 0; k + 1 < t.length; k += 2) g.push([t[k], t[k + 1]]);
+    const is = (a, c, v) => a && a[0] === c && a[1] === v, en = g.findIndex((a, k) => is(a, '0', 'SECTION') && is(g[k + 1], '2', 'ENTITIES')), la = g.findIndex((a, k) => is(a, '0', 'TABLE') && is(g[k + 1], '2', 'LAYER')), le = g.findIndex((a, k) => k > la && is(a, '0', 'ENDTAB'));
+    g.slice(la + 3, le).forEach(([c, v]) => layers.push([c, c === '2' ? pre[i] + v : v]));
+    let type = ''; g.slice(en + 2, g.length - 2).forEach(([c, v]) => { if (c === '0') type = v; ents.push([c, c === '8' ? pre[i] + v : (c === '10' || c === '11') && type !== 'POLYLINE' ? (+v + dx[i] * 1000).toFixed(1) : v]); });
+    const b = f.plan.bb; x0 = Math.min(x0, b.x + dx[i]); x1 = Math.max(x1, b.x + b.w + dx[i]); y1 = Math.max(y1, b.h);
+    if (!head) head = { a: g.slice(0, la + 2), b: g.slice(le, en + 2) };
+  });
+  const ext = (k, v) => { const i = head.a.findIndex(a => a[1] === k); head.a[i + 1] = ['10', (v[0] * 1000).toFixed(1)]; head.a[i + 2] = ['20', (v[1] * 1000).toFixed(1)]; };
+  ext('$EXTMIN', [x0, 0]); ext('$EXTMAX', [x1, y1]);
+  return [...head.a, ['70', String(layers.filter(a => a[0] === '0').length)], ...layers, ...head.b, ...ents, ['0', 'ENDSEC'], ['0', 'EOF']].map(a => a.join('\r\n')).join('\r\n');
+}
+function exportSVGFloors(floors, S) {
+  const dx = floorOffsets(floors), e = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])), bs = floors.map((f, i) => { const b = floorBox(f.plan); return { ...b, x: b.x + dx[i] }; }), u = unionBox(bs), vb = [u.x - 3.5, u.y - 5.5, u.w + 7, u.h + 9].map(arR3), ids = floorPrefixes(floors);
+  const body = floors.map((f, i) => {
+    const t = exportSVGLayered(f.plan, S), inner = t.slice(t.indexOf('>') + 1, t.lastIndexOf('</svg>')).replace(/<g id="([A-Z]+)" inkscape:groupmode/g, (_, n) => `<g id="${ids[i]}${n}" inkscape:groupmode`), b = floorBox(f.plan);
+    return `<g id="FLOOR_${ids[i].slice(0, -1)}" inkscape:groupmode="layer" inkscape:label="${e(f.name)}" transform="translate(${arR3(dx[i])} 0)"><text x="${arR3(b.x)}" y="${arR3(b.y - 2.6)}" font-size="1.2" font-weight="700" fill="#1B2430">${e(f.name)}</text>${inner}</g>`;
+  }).join('');
+  return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" viewBox="${vb.join(' ')}" width="${arR3(vb[2] * 20)}" height="${arR3(vb[3] * 20)}" font-family="Arial, sans-serif">${body}</svg>`;
+}
+function exportCSVFloors(floors) {                           // the single-floor columns with the floor in front
+  const q = s => `"${String(s).replace(/"/g, '""')}"`;
+  return '\ufeff' + floors.flatMap((f, i) => exportCSV(f.plan).slice(1).split('\r\n').slice(i ? 1 : 0).map((l, k) => q(!i && !k ? 'Floor' : f.name) + ',' + l)).join('\r\n');
 }
 
 /* Machine-readable architectural report (diagnostics, metrics, doors, corridors, balconies) */

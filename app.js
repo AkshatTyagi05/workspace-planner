@@ -26,7 +26,7 @@ const S = {
     colOn: true,
     columns: [{ tag: 'C1', mat: 'RCC', shape: 'rect', w: 0.6, d: 0.6, place: 'grid', sx: 8.4, sy: 8.4, qty: 0, pts: [] }],
     ent: { side: 'S', pos: 0.5 }, trace: { img: null, imgW: 50, imgH: 35, op: 0.5 } },
-  profile: { mode: 'hc', hc: 110, growth: 10, style: 'hybrid', region: 'IN-IT', sharing: 0.75, deskW: 1.2, deskD: 0.6,
+  profile: { mode: 'hc', hc: 110, growth: 10, style: 'hybrid', region: 'IN-IT', sharing: 0.75, deskW: 1.2, deskD: 0.7,
     cxo: 2, dir: 4, mgr: 8, circ: 25, aisle: 1.5, roomDepth: 4.8, density: 6.5 },
   zones: {},
   step: 1
@@ -34,7 +34,7 @@ const S = {
 let PLAN = null;
 const view = { floor: null, plan: null };
 const tool = { mode: null, pts: [], calib: [], coreA: null, hover: null };
-const showF = { furn: true, labels: true, hit: true, windows: true };
+const showF = { furn: true, labels: true, hit: true, windows: true, detail: true };
 
 /* ---------- units ---------- */
 const toU = m => S.unit === 'ft' ? m / FT : m;
@@ -57,6 +57,7 @@ function go(n) {
   if (n === 2) renderProfile();
   if (n === 3) renderZones();
   if (n === 4) renderProgram();
+  renderFloors();
   if (n === 5) {
     if (!PLAN || PLAN.sig !== planSig()) {
       if (PLAN && PLAN.edited) toast('Your inputs changed, so the layout was rebuilt and manual edits were reset.');
@@ -112,7 +113,7 @@ function syncFloorInputs() {
   $('#cutRow').style.display = f.shape === 'rect' ? 'none' : '';
   $('#colOn').checked = f.colOn !== false; if ($('#coreLock')) $('#coreLock').checked = f.coreMode !== 'vary';
   $('#entSide').value = f.ent.side; $('#entPos').value = f.ent.pos;
-  const es = $('#entStyle'); if (es) { if (!es.options.length) es.innerHTML = Object.entries(ENTRANCE_STYLES).map(([k, v]) => `<option value="${k}">${esc(v.label)}</option>`).join(''); es.value = ENTRANCE_STYLES[f.ent.style] ? f.ent.style : 'double_leaf'; }
+  const es = $('#entStyle'); if (es) { if (!es.options.length) es.innerHTML = Object.entries(entranceStylesFor()).map(([k, v]) => `<option value="${k}">${esc(v.label)}</option>`).join(''); es.value = ENTRANCE_STYLES[f.ent.style] ? f.ent.style : 'double_leaf'; }
   $('#imgOp').value = f.trace.op;
   $$('.uL').forEach(e => e.textContent = `(${uL()})`); $$('.uL2').forEach(e => e.textContent = uL()); $$('.uA').forEach(e => e.textContent = uA());
   writeCoordsText();
@@ -274,7 +275,10 @@ $('#entSide').onchange = e => { S.floor.ent.side = e.target.value; entFromStep1(
 $('#entPos').oninput = e => { S.floor.ent.pos = +e.target.value; entFromStep1(['side', 'offset']); invalidate(); renderFloor(); };
 $('#entStyle').onchange = e => { if (e.target.value === 'double_leaf') delete S.floor.ent.style; else S.floor.ent.style = e.target.value; entFromStep1(['style', 'width', 'depth', 'swing']); invalidate(); renderFloor(); };
 $('#applyCoords').onclick = () => {
-  const pts = $('#ptsText').value.split(/\n/).map(l => l.split(/[,;\s]+/).filter(Boolean).map(num)).filter(a => a.length >= 2).map(a => [fromU(a[0]), fromU(a[1])]);
+  const pts = $('#ptsText').value.split(/\n/).map(l => l.split(/[,;\s]+/).filter(Boolean).map(num)).filter(a => a.length >= 2).flatMap((a, i, all) => {
+    const at = q => [fromU(q[0]), fromU(q[1])], b = all[(i + 1) % all.length]; if (!(a.length > 2 && a[2]) || typeof dtArcPoints !== 'function') return [at(a)];   // a third value bows the next side outwards
+    const turn = all.reduce((s, q, j) => { const n = all[(j + 1) % all.length]; return s + q[0] * n[1] - n[0] * q[1]; }, 0) > 0 ? 1 : -1; return [at(a), ...dtArcPoints(at(a), at(b), fromU(a[2]) * turn).slice(0, -1)];
+  });
   const cores = $('#coresText').value.split(/\n/).map(l => l.split(/[,;\s]+/).filter(Boolean)).filter(a => a.length >= 4)
     .map(a => ({ type: EXCL[(a[4] || '').toLowerCase()] ? a[4].toLowerCase() : 'core', x: fromU(num(a[0])), y: fromU(num(a[1])), w: fromU(num(a[2])), h: fromU(num(a[3])) }));
   if (pts.length < 3) { toast('Enter at least 3 vertices.'); return; }
@@ -626,6 +630,8 @@ $('#sharing').oninput = e => { S.profile.sharing = +e.target.value; invalidate()
 $('#region').onchange = e => { const b = BENCH.find(x => x.id === e.target.value); S.profile.region = b.id; S.profile.density = b.typ; [S.profile.deskW, S.profile.deskD] = b.desk; invalidate(); renderProfile(); };
 $('#density').onchange = e => { S.profile.density = Math.max(1, fromUA(num(e.target.value))); renderProfile(); };
 $('#deskSize').onchange = e => { const [w, d] = e.target.value.split('x').map(Number); S.profile.deskW = w; S.profile.deskD = d; invalidate(); renderProfile(); };
+$('#roomTemplates').onchange = e => { if (e.target.checked) S.profile.roomTemplates = true; else delete S.profile.roomTemplates; invalidate(); renderProfile(); };
+$('#denseDesks').onchange = e => { if (e.target.checked) S.profile.denseDesks = true; else delete S.profile.denseDesks; invalidate(); renderProfile(); };
 
 function renderProfile() {
   const p = S.profile;
@@ -633,7 +639,7 @@ function renderProfile() {
   Object.entries(pInputs).forEach(([k, s]) => $(s).value = p[k]);
   $$('#styleCards .style-card').forEach(b => b.classList.toggle('on', b.dataset.style === p.style));
   $('#region').value = p.region; $('#density').value = r1(toUA(p.density));
-  $('#deskSize').value = `${p.deskW}x${p.deskD}`;
+  $('#deskSize').value = `${p.deskW}x${p.deskD}`; $('#denseDesks').checked = !!p.denseDesks; $('#roomTemplates').checked = !!p.roomTemplates;
   $$('.uA').forEach(e => e.textContent = uA());
   renderProfileLive();
   $('#practiceTable').innerHTML = `<tr><th>Metric</th><th>Benchmark</th><th>Notes</th></tr>` + PRACTICES.map(r => `<tr><td><b>${esc(r[0])}</b></td><td>${esc(r[1])}</td><td style="color:var(--muted)">${esc(r[2])}</td></tr>`).join('');
@@ -715,7 +721,7 @@ function renderZones() {
   });
 }
 const setAll = fn => { ZONES.forEach(z => { const o = S.zones[z.id] || (S.zones[z.id] = {}); fn(o, z); }); invalidate(); renderZones(); };
-$('#selRec').onclick = () => setAll(o => { o.touched = false; o.on = null; o.qty = o.unit = o.seats = null; });
+$('#selRec').onclick = () => { const p = floorPreset(activeFloor(S).kind); setAll((o, z) => { o.touched = false; o.on = null; o.qty = o.unit = o.seats = null; Object.assign(o, p[z.id]); }); };
 $('#selAll').onclick = () => setAll(o => { o.touched = true; o.on = true; });
 $('#selNone').onclick = () => setAll(o => { o.touched = true; o.on = false; });
 
@@ -773,6 +779,7 @@ function renderProgram() {
 function zoneColor(z) { return z.cat ? CATS[z.cat] : { c: '#F3F4F6', s: '#9AA3AD' }; }
 function planSVGString(plan, opt) {
   opt = opt || {};
+  if (opt.detail && typeof detailPlanSVG === 'function' && !plan.floorKind) { try { return detailPlanSVG(S.floor.annot ? { ...plan, annot: S.floor.annot } : plan, opt); } catch (e) { console.warn('Detailed drawing skipped:', e); } }
   const b = plan.bb, fsBase = Math.max(b.w, b.h) / 90;
   let h = `<defs><pattern id="hatchP" width="0.6" height="0.6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="0.6" height="0.6" fill="#E3E6EA"/><line x1="0" y1="0" x2="0" y2="0.6" stroke="#9AA3AD" stroke-width="0.08"/></pattern>
     <pattern id="spareP" width="0.8" height="0.8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="0.8" height="0.8" fill="#FAFAFA"/><line x1="0" y1="0" x2="0" y2="0.8" stroke="#E0E3E7" stroke-width="0.1"/></pattern></defs>`;
@@ -793,6 +800,7 @@ function planSVGString(plan, opt) {
   plan.cores.forEach((c, i) => h += exclSVG(c, 0.12, i));
   (plan.cols || []).forEach((c, i) => h += colSVG(c, i));
   h += `<polygon points="${plan.pts.map(p => p.join(',')).join(' ')}" fill="none" stroke="#1B2430" stroke-width="0.3"/>`;
+  if (plan.floorKind) h += floorSVG(plan);
   if (plan.arch && typeof archSVG === 'function') { try { h += archSVG(plan, opt); } catch (e) { /* drawing the architectural layer is optional */ } }
   if (opt.labels !== false) {
     plan.zones.forEach((z, zi) => {
@@ -803,6 +811,7 @@ function planSVGString(plan, opt) {
         <text x="${r.x + r.w / 2}" y="${r.y + r.h / 2 + fs * 1.0}" font-size="${fs * 0.8}" text-anchor="middle" fill="#3A4552" paint-order="stroke" stroke="#fff" stroke-width="${fs * 0.2}">${sub}</text></g></g>`;
     });
   }
+  if (plan.floorKind === 'terrace') return h;                 // no entrance to mark
   const er = Math.max(b.w, b.h) / 60, e = typeof archEntranceMark === 'function' ? archEntranceMark(plan, er) : plan.ent;
   h += `<circle cx="${e[0]}" cy="${e[1]}" r="${er}" fill="#1F5FBF" style="pointer-events:none"/><text x="${e[0]}" y="${e[1]}" font-size="${er * 1.1}" fill="#fff" text-anchor="middle" dominant-baseline="central" font-weight="700" style="pointer-events:none">E</text>`;
   return h;
@@ -811,12 +820,12 @@ function renderPlan() {
   if (!PLAN) { PLAN = buildPlan(S); PLAN.sig = planSig(); }
   if (typeof archRefresh === 'function') { try { archRefresh(PLAN, S); } catch (e) { console.warn('Architectural checks skipped:', e); } }
   const svg = $('#planSvg'), plan = PLAN;
-  if (!view.plan) view.plan = fitVB(plan.bb);
+  if (!view.plan) view.plan = fitVB(floorBox(plan));
   applyVB(svg, 'plan');
   svg.setAttribute('font-family', 'Segoe UI, Arial, sans-serif');
   svg.innerHTML = planSVGString(plan, showF) + '<g id="selLayer" style="pointer-events:none"></g>';
   if (!ED.on) svg.querySelectorAll('rect.zone').forEach(el => el.addEventListener('click', () => { const z = plan.zones[+el.dataset.i]; if (z.zid !== 'SPARE') showZone(z); }));
-  drawSel();
+  drawSel(); if (typeof dtuPreview === 'function') dtuPreview();
   const pr = plan.prog;
   const seatsMeet = plan.zones.filter(z => ['Z-06', 'Z-07', 'Z-08', 'Z-09'].includes(z.zid)).reduce((s, z) => s + (z.placedN || 0), 0);
   $('#planStats').innerHTML = `<b>${plan.desksPlaced}</b> / ${plan.desksReq} desks · <b>${plan.zones.filter(z => z.enclosed).length}</b> rooms · ${seatsMeet} meeting seats · ${pr.P.hc} people`;
@@ -826,10 +835,11 @@ function renderPlan() {
   const items = boq(plan);
   let cur = '', h = '<table class="t"><tr><th>Product</th><th class="n">Qty</th></tr>';
   items.forEach(i => {
-    if (i.zid !== cur) { cur = i.zid; const z = ZONES.find(x => x.id === cur); h += `<tr class="cat-h"><td colspan="2">${esc(z ? z.name : cur)}</td></tr>`; }
+    if (i.zid !== cur) { cur = i.zid; const z = ZONES.find(x => x.id === cur); h += `<tr class="cat-h"><td colspan="2">${esc((z || BOQ_OTHER).name)}</td></tr>`; }
     h += `<tr><td>${esc(i.name)}<br><small style="color:var(--muted)">${i.dims} mm</small></td><td class="n">${i.qty}</td></tr>`;
   });
   $('#boqBox').innerHTML = h + '</table>';
+  floorCheckSoon();
   if (typeof renderOptions === 'function') { try { renderOptions(); } catch (e) { console.warn('Layout options skipped:', e); } }
   if (!ED.sel && !(ED.on && (ED.bsel || selDoor()))) $('#zoneInfo').innerHTML = `<p class="hint" style="margin:0">${ED.on ? 'Click a room, a door, a piece of furniture, a column or a lift / stair / washroom to select it. Drag to move; use Remove (or Del) to take it off the plan. Right-click also selects.' : 'Click any zone on the plan to see its furniture and specification. Use <b>Edit</b> to move rooms and furniture.'}</p>`;
 }
@@ -944,6 +954,7 @@ function drawSel() {
       <p class="hint">Building element. Removing it changes this layout only; the floor plate in Step 1 and its area statement stay as they are.</p>
       <button class="btn sm" id="bselRemove" style="color:var(--bad)">× ${esc(delLabel())}</button>`;
     $('#bselRemove').onclick = edDelete;
+    if (ED.bsel.kind === 'ex' && PLAN.cores[ED.bsel.i].type === 'shaft') { const i = ED.bsel.i; drawingField('Shaft service', { '': 'By neighbouring room', plumbing: 'Plumbing', hvac: 'HVAC', electrical: 'Electrical', fire: 'Fire', telecom: 'Telecom', exhaust: 'Exhaust' }, PLAN.cores[i].service || '', v => { PLAN.cores = PLAN.cores.map((c, j) => { if (j !== i) return c; const o = { ...c, service: v }; if (!v) delete o.service; return o; }); }); }
     positionDel(); return;
   }
   const dr = ED.on && !b ? selDoor() : null; if (!dr) ED.dshown = null;
@@ -952,7 +963,7 @@ function drawSel() {
     layer.removeAttribute('transform');
     layer.innerHTML = `<rect x="${x}" y="${y}" width="${hz ? dr.w + 0.2 : 2 * w}" height="${hz ? 2 * w : dr.w + 0.2}" fill="#1F5FBF" fill-opacity=".12" stroke="#1F5FBF" stroke-width="0.08"/>`;
     hint.classList.remove('bad'); hint.textContent = `${doorName(dr)} · ${ENTRANCE_SIDES[dr.wallEdge]} wall · ${fmtL(dr.w)} wide`;
-    if (isEntDoor(dr)) entProps(dr); else doorProps(dr);
+    if (isEntDoor(dr)) { entProps(dr); if (typeof detailDoorFields === 'function') detailDoorFields(dr); } else { doorProps(dr); if (typeof detailDoorFields === 'function') detailDoorFields(dr); if (dr.kind !== 'opening') drawingField('Fire rating (provisional)', { '': 'Default', 0: 'Not fire-rated', 30: '30 minutes', 60: '60 minutes', 90: '90 minutes', 120: '120 minutes' }, dr.fireRating ?? '', v => { if (v === '') delete dr.fireRating; else dr.fireRating = +v; }, dr.isLocked); }
     if (ED.dshown !== ED.dsel) {                             // first time this door is shown: bring its controls into view in the side panel
       ED.dshown = ED.dsel; const c = $('#zoneInfo'), sc = c.closest('.side-scroll');
       if (sc && sc.scrollHeight > sc.clientHeight) { const a = c.getBoundingClientRect(), b = sc.getBoundingClientRect(); if (a.top < b.top || a.top + 120 > b.bottom || a.bottom > b.bottom) sc.scrollTop += a.top - b.top; }
@@ -976,13 +987,20 @@ function drawSel() {
   const what = ED.sel.f ? `${ED.sel.f.length} item${ED.sel.f.length > 1 ? 's' : ''} in ${z.label}` : z.label;
   hint.textContent = `${what} · X ${fmtL(b.x - o.x)} · Y ${fmtL(b.y - o.y)} · ${fmtL(b.w)} × ${fmtL(b.h)}${bad ? ' · ' + bad : ''}`;
   hint.classList.toggle('bad', !!bad);
-  if (!ED.sel.f) zoneProps(z, ED.sel.z);
+  if (!ED.sel.f) { zoneProps(z, ED.sel.z); if (z.enclosed) drawingField('Partition type', { '': 'Default', light: 'Lightweight', block: 'Blockwork', double: 'Double blockwork', glass: 'Glazed' }, z.wallType || '', v => { if (v) z.wallType = v; else delete z.wallType; }); if (typeof detailRoomFields === 'function') detailRoomFields(z); }
   else if (ED.sel.f) {
     const counts = {}; selItems().forEach(f => counts[f.t] = (counts[f.t] || 0) + 1);
     $('#zoneInfo').innerHTML = `<h3>Selected furniture</h3><p class="hint">${esc(z.label)} · drag to move, R to rotate, Del to remove.${ED.sel.f.length > 1 ? ' Click the selection again to pick a single item.' : ''}</p><table class="t">${Object.entries(counts).map(([t, n]) => `<tr><td>${esc(FURN[t]?.n || t)}</td><td class="n">${n}</td></tr>`).join('')}</table>
       <button class="btn sm" id="selRemove2" style="margin-top:10px;color:var(--bad)">× ${esc(delLabel())}</button>`;
     $('#selRemove2').onclick = edDelete;
   }
+}
+/* a property that only changes how the detailed drawing shows something; kept with the layout and undoable */
+function drawingField(label, opts, cur, apply, locked) {
+  if (typeof detailPlanSVG !== 'function' || PLAN.floorKind) return;
+  const d = document.createElement('div'); d.className = 'props'; d.style.marginTop = '8px';
+  d.innerHTML = `<label class="full">${label}<select data-drawing ${locked ? 'disabled' : ''}>${Object.entries(opts).sort((a, b) => (a[0] !== '') - (b[0] !== '')).map(([k, n]) => `<option value="${k}" ${k === String(cur) ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label>`;
+  $('#zoneInfo').append(d); d.querySelector('select').onchange = e => { pushUndo(); apply(e.target.value); PLAN.edited = true; renderPlan(); };
 }
 function moveSel(dx, dy) {
   const s = ED.sel, z = PLAN.zones[s.z];
@@ -1093,7 +1111,7 @@ function refurnish(z) {
   if (z.zid === 'CUSTOM' || z.zid === 'SPARE') { z.furn = []; z.placedN = 0; return; }
   // new or resized areas are filled to capacity
   z.n = 1e9; z.count = 999; z.seats = z.zid === 'Z-09' ? 4 : 999; delete z.hz;
-  furnish(z, PLAN.P, PLAN.cols);
+  furnish(z, PLAN.P, PLAN.cols, PLAN.corridors);
   z.edited = true;
 }
 function newZone(zid, rect) {
@@ -1198,7 +1216,7 @@ function archEdit(op, name) {
   const x = r.result || {}, moved = x.moved ? ` ${x.moved} furniture group${x.moved > 1 ? 's' : ''} moved out of the way.` : '', flag = r.flagged && r.flagged.length ? ` Check: ${r.flagged[0]}` : '';
   renderPlan(); toast(`${name} updated.${moved}${flag}`); return true;
 }
-const optList = (o, cur) => Object.entries(o).map(([k, v]) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${esc(v.label || v)}</option>`).join('');
+const optList = (o, cur) => Object.entries(o).map(([k, v]) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${esc((v && v.label) || v || '')}</option>`).join('');
 const inU = m => Math.round(toU(m) * 100) / 100;
 function doorProps(d) {
   const T = DOOR_TYPES[d.openingType] || {}, swings = !T.slide && !T.open, lock = d.isLocked ? 'disabled' : '', stair = d.kind === 'exit', bal = d.kind === 'balcony';
@@ -1229,7 +1247,7 @@ function entFields(box, id) {
   if (!E) { box.innerHTML = '<p class="hint" style="margin:6px 0 0">Pick one of the layouts above to edit its entrance.</p>'; return; }
   const p = archEntrancePos(PLAN), st = ENTRANCE_STYLES[E.style], slide = E.swing === 'slide', lock = E.locked ? 'disabled' : '', own = S.arch && S.arch.entrances && S.arch.entrances[optCurrent()];
   box.innerHTML = `<div class="props">
-      <label class="full">Style<select data-e="style" ${lock}>${optList(ENTRANCE_STYLES, E.style)}</select></label>
+      <label class="full">Style<select data-e="style" ${lock}>${optList(entranceStylesFor(PLAN.floorKind), E.style)}</select></label>
       <label>Wall<select data-e="side" ${lock}>${optList(ENTRANCE_SIDES, p.side)}</select></label>
       <label>Along wall (${uL()})<input data-e="offset" type="number" step="0.1" min="0" value="${inU(p.offset)}" ${lock} title="Centre of the entrance, from the ${p.side === 'N' || p.side === 'S' ? 'left' : 'top'} end of the wall"></label>
       <label>Opening width (${uL()})<input data-e="width" type="number" step="0.1" value="${inU(E.width)}" ${lock}></label>
@@ -1361,11 +1379,13 @@ async function download(name, data, type) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click();
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
 }
-$('#expPdf').onclick = () => { if (!window.jspdf) { toast('The PDF library could not load. Check your internet connection and reload.'); return; } exportPDF(PLAN, S); };
-$('#expDxf').onclick = e => download(fname('dxf'), exportDXF(PLAN, S, e && e.shiftKey ? { layers: 'cad' } : undefined), 'application/dxf');   // Shift+click: clean CAD layer set
-$('#expCsv').onclick = () => download(fname('csv'), exportCSV(PLAN), 'text/csv');
+const allFloors = () => S.floors && S.floors.length > 1 ? floorPlans(S, PLAN) : null;   // null = a single floor, exported exactly as before
+$('#expPdf').onclick = () => { if (!window.jspdf) { toast('The PDF library could not load. Check your internet connection and reload.'); return; } exportPDF(PLAN, S, allFloors()); };
+$('#expDxf').onclick = e => { const o = e && e.shiftKey ? { layers: 'cad' } : undefined, fl = allFloors(); download(fname('dxf'), fl ? exportDXFFloors(fl, S, o) : exportDXF(PLAN, S, o), 'application/dxf'); };   // Shift+click: clean CAD layer set
+$('#expCsv').onclick = () => { const fl = allFloors(); download(fname('csv'), fl ? exportCSVFloors(fl) : exportCSV(PLAN), 'text/csv'); };
 $('#expSvg').onclick = () => {
-  const b = PLAN.bb, vb = fitVB(b, 3.5);
+  const fl = allFloors(); if (fl) { download(fname('svg'), exportSVGFloors(fl, S), 'image/svg+xml'); return; }
+  const b = floorBox(PLAN), vb = fitVB(b, 3.5);
   if (typeof exportSVGLayered === 'function') { try { download(fname('svg'), exportSVGLayered(PLAN, S, vb), 'image/svg+xml'); return; } catch (e) { console.warn('Layered SVG failed, using the flat drawing:', e); } }
   download(fname('svg'), `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vb.join(' ')}" width="${vb[2] * 20}" height="${vb[3] * 20}" font-family="Arial, sans-serif">${planSVGString(PLAN, {})}</svg>`, 'image/svg+xml');
 };
@@ -1378,8 +1398,8 @@ $('#fileLoad').onchange = e => {
   file.text().then(t => {
     try {
       const d = JSON.parse(t); if (!d.state || !d.state.floor) throw 0;
-      ['arch', 'matrix'].forEach(k => { if (!(k in d.state)) delete S[k]; });   // older files have neither: keep their plan signature
-      const had = PLAN; Object.assign(S, d.state); PLAN = had;
+      ['arch', 'matrix', 'floors', 'floorId'].forEach(k => { if (!(k in d.state)) delete S[k]; });   // older files have neither: keep their plan signature
+      const had = PLAN; Object.assign(S, d.state); PLAN = had; floorsNormalize(S); FLOOR.undo = [];   // no floors in the file: a single-floor project
       // saved when every layout shared the Step 1 entrance: keep the chosen layout's entrance there instead of moving it
       const v0 = S.arch && S.arch.variant;
       if (!d.layouts && v0 && v0 !== 'legacy' && v0 !== 'balanced' && LAYOUT_VARIANTS[v0] && !S.arch.entrances) {
@@ -1399,13 +1419,71 @@ $('#fileLoad').onchange = e => {
 $('#projName').oninput = e => S.project.name = e.target.value;
 $$('#unitSeg button').forEach(b => b.onclick = () => { S.unit = b.dataset.u; $$('#unitSeg button').forEach(x => x.classList.toggle('on', x === b)); go(S.step); });
 
+/* ---------- floors of the building (floors.js): switch, add, remove, reorder, duplicate ---------- */
+const FLOOR = { undo: [], ed: {}, timer: 0, key: null };
+function floorSnap() { return { json: JSON.stringify({ floors: S.floors, floorId: S.floorId, floor: { ...S.floor, trace: { ...S.floor.trace, img: null } }, zones: S.zones, profile: S.profile, arch: S.arch, layoutRot: S.layoutRot, plan: PLAN && PLAN.edited ? PLAN : null }), img: S.floor.trace.img }; }
+function floorBack(s) {
+  const { plan, ...d } = JSON.parse(s.json); d.floor.trace.img = s.img;
+  ['floors', 'floorId', 'arch', 'layoutRot'].forEach(k => { if (!(k in d)) delete S[k]; }); Object.assign(S, d); PLAN = plan;
+}
+function floorShow() { ED.sel = null; ED.bsel = ED.dsel = null; FS.sel = null; FS.undo = []; view.plan = null; go(S.step); }
+/* Run floor ops in order; all of them or none. Throws with the reason. */
+function floorRun(ops) {
+  const snap = floorSnap(), from = activeFloor(S).id, sig = planSig(), undo = ED.undo; let live = PLAN && PLAN.sig === sig ? PLAN : null, moved = false; const done = [];
+  for (const op of ops) {
+    let r; try { r = floorApply(S, op, live); } catch (e) { r = { ok: false, errors: [e.message] }; }
+    if (!r.ok) { floorBack(snap); throw new Error(r.errors.join(' ')); }
+    if (r.switched) { live = r.plan; moved = true; }
+    done.push(r.result);
+  }
+  if (ops.some(o => o.op !== 'select_floor')) { FLOOR.undo.push(snap); if (FLOOR.undo.length > 20) FLOOR.undo.shift(); }
+  PLAN = live && (live.edited || (!moved && !ops.some(o => o.op === 'remove_floor'))) ? live : null; if (PLAN) PLAN.sig = planSig();
+  if (moved) { FLOOR.ed[from] = { sig, undo }; const e = FLOOR.ed[activeFloor(S).id]; ED.undo = PLAN && e && e.sig === PLAN.sig ? e.undo : []; }
+  floorShow(); return done;
+}
+function floorUndo() { const s = FLOOR.undo.pop(); if (!s) { toast('Nothing to undo in the list of floors.'); return false; } floorBack(s); ED.undo = []; FLOOR.ed = {}; floorShow(); return true; }
+const floorTry = (...ops) => { try { floorRun(ops); } catch (e) { toast(e.message); } };
+/* setback, parapet, pergola and MEP zone of the open floor; kept in S.arch, so they are saved and signed with its layout */
+function floorSet(part, patch) {
+  S.arch = { ...(S.arch || {}), [part]: { ...((S.arch || {})[part] || {}), ...patch } };
+  if (PLAN && PLAN.edited) { floorTag(PLAN, { arch: S.arch, floorKind: activeFloor(S).kind }); PLAN.sig = planSig(); if ('pergola' in patch || 'mep' in patch) toast('Use Regenerate to add or take away a zone on the layout you edited.'); }
+  else PLAN = null;
+  view.plan = null; go(S.step);
+}
+function renderFloors() {
+  const l = floorList(S), a = activeFloor(S), i = l.indexOf(a), x = S.arch || {}, terrace = a.kind === 'terrace';
+  $('#floorTabs').innerHTML = l.map(f => `<button class="btn sm${f === a ? ' on' : ''}" data-floor="${esc(f.id)}" aria-pressed="${f === a}" title="${esc(FLOOR_KINDS[f.kind])}">${esc(f.name)}</button>`).join('');
+  $('#floorName').value = a.name; $('#floorDel').disabled = l.length < 2; $('#floorDown').disabled = i <= 0; $('#floorUp').disabled = i >= l.length - 1; $('#floorUndo').disabled = !FLOOR.undo.length;
+  const s = x.site || {}, t = x.terrace || {}, nf = (id, label, v) => `<label>${label} (${uL()})<input type="number" step="0.1" min="0" id="${id}" value="${r1(toU(v))}"></label>`;
+  $('#floorOpts').innerHTML = a.kind === 'ground' ? nf('flSetback', 'Setback', flNum(s.setback, 3, 0, 30)) + nf('flGate', 'Gate width', flNum(s.gate, 4, 1, 12))
+    : terrace ? `<label>Edge<select id="flRail"><option value="parapet">Parapet</option><option value="railing"${t.rail === 'railing' ? ' selected' : ''}>Railing</option></select></label>` + nf('flRailH', 'Height', flNum(t.railH, 1.1, 0.3, 3)) + `<label><input type="checkbox" id="flPergola"${t.pergola !== false ? ' checked' : ''}> Shaded pergola</label><label><input type="checkbox" id="flMep"${t.mep !== false ? ' checked' : ''}> MEP zone</label><span class="hint" style="margin:0">Steps 2 to 4 do not affect a terrace.</span>` : '';
+  const oc = $('#optCard'); if (oc) oc.style.display = terrace ? 'none' : '';
+  if (l.length < 2) $('#floorCheck').innerHTML = '';
+}
+/* Stairs and lifts line up, every floor can be reached: worked out just after the layout is drawn, so the page stays quick */
+function floorCheckSoon() { clearTimeout(FLOOR.timer); if (floorList(S).length > 1) FLOOR.timer = setTimeout(floorCheckNow, 120); }
+function floorCheckNow() {
+  if (S.step !== 5 || !PLAN || floorList(S).length < 2) return;
+  let r; try { r = floorStackReport(floorPlans(S, PLAN)); } catch (e) { $('#floorCheck').textContent = 'The floors could not be checked: ' + e.message; return; }
+  const li = (l, c) => l.slice(0, 6).map(e => `<div class="${c}">${esc(e.msg)}</div>`).join('') + (l.length > 6 ? `<div>and ${l.length - 6} more</div>` : '');
+  $('#floorCheck').innerHTML = (r.ok ? `<span class="pill ok">Floors connected</span> Stairs and lifts line up on all ${r.floors.length} floors, and every area can be reached from the ground entrance.` : `<span class="pill bad">${r.errors.length} issue${r.errors.length > 1 ? 's' : ''} between floors</span>` + li(r.errors, 'bad'))
+    + (r.warnings.length ? `<details><summary>${r.warnings.length} note${r.warnings.length > 1 ? 's' : ''}</summary>${li(r.warnings, '')}</details>` : '');
+}
+$('#floorTabs').addEventListener('click', e => { const b = e.target.closest('[data-floor]'); if (b) floorTry({ op: 'select_floor', id: b.dataset.floor }); });
+$('#floorAdd').onclick = () => floorTry({ op: 'add_floor', kind: $('#floorKind').value });
+$('#floorDup').onclick = () => floorTry({ op: 'duplicate_floor' });
+$('#floorUp').onclick = () => floorTry({ op: 'move_floor', direction: 'up' }); $('#floorDown').onclick = () => floorTry({ op: 'move_floor', direction: 'down' });
+$('#floorDel').onclick = () => { const n = activeFloor(S).name; try { floorRun([{ op: 'remove_floor' }]); toast(`${n} removed. Undo in the floor bar brings it back.`); } catch (e) { toast(e.message); } };
+$('#floorUndo').onclick = floorUndo; $('#floorName').onchange = e => floorTry({ op: 'rename_floor', name: e.target.value });
+$('#floorOpts').addEventListener('change', e => { const t = e.target, v = fromU(num(t.value)); ({ flSetback: () => floorSet('site', { setback: v }), flGate: () => floorSet('site', { gate: v }), flRail: () => floorSet('terrace', { rail: t.value }), flRailH: () => floorSet('terrace', { railH: v }), flPergola: () => floorSet('terrace', { pergola: t.checked }), flMep: () => floorSet('terrace', { mep: t.checked }) }[t.id] || (() => {}))(); });
+
 function invalidate() { PLAN = null; }
 function init() {
   $('#projName').value = S.project.name;
   $$('#unitSeg button').forEach(x => x.classList.toggle('on', x.dataset.u === S.unit));
   view.floor = view.plan = null;
 }
-init(); go(1);
+floorsInit(S); init(); go(1);
 
 
 /* ---------- Step 5 → Layout options: 10 layouts from the same inputs (additive) ---------- */
@@ -1413,7 +1491,9 @@ const OPT = { key: null, plans: {}, sum: {}, ents: {}, busy: false, arm: null };
 const optEnt = v => JSON.stringify((S.arch && S.arch.entrances && S.arch.entrances[v]) || null);   // changing one layout's entrance rebuilds only its own tile
 function optKey() {   // everything that shapes a layout except the chosen variant
   const a = { ...(S.arch || {}) }; delete a.variant; delete a.sprinklered; delete a.entrances;
-  return JSON.stringify([{ ...S.floor, trace: { ...S.floor.trace, img: null } }, S.profile, S.zones, a, S.layoutRot || 0, S.matrix ? S.matrix.rev : 0]);
+  const k = [{ ...S.floor, trace: { ...S.floor.trace, img: null } }, S.profile, S.zones, a, S.layoutRot || 0, S.matrix ? S.matrix.rev : 0];
+  if (S.floors) k.push(activeFloor(S).id, activeFloor(S).kind, activeFloor(S).id === floorAnchor(S).id ? 0 : floorCores(S));
+  return JSON.stringify(k);
 }
 function optCurrent() { return S.arch && S.arch.enabled === false ? null : ((S.arch && S.arch.variant) || 'balanced'); }
 function optBuild(v) {
@@ -1444,11 +1524,14 @@ function optThumb(p) {
 }
 function renderOptions(tilesOnly) {
   const grid = $('#optGrid'); if (!grid || typeof LAYOUT_VARIANTS === 'undefined' || typeof OPTION_VARIANTS === 'undefined') return;
+  if (activeFloor(S).kind === 'terrace') return;             // a terrace has no layout options
   const key = optKey(), cur = optCurrent();
   if (OPT.key !== key) { OPT.key = key; OPT.plans = {}; OPT.sum = {}; OPT.arm = null; }
   OPTION_VARIANTS.forEach(v => { if (OPT.ents[v] !== optEnt(v)) { delete OPT.plans[v]; delete OPT.sum[v]; OPT.ents[v] = optEnt(v); } });
   // the plan on screen is reused as its own tile while it is unedited
   if (cur && PLAN && !PLAN.edited && !OPT.sum[cur] && PLAN.sig === planSig()) { OPT.plans[cur] = optCopy(PLAN); OPT.sum[cur] = optSummary(PLAN); }
+  const made = roomsOn(S) ? OPTION_VARIANTS.filter(v => OPT.plans[v]) : [], ranks = {};   // room templates: finished options compared by rule P10
+  if (made.length > 1) rankPlans(made.map(v => OPT.plans[v])).forEach(r => { ranks[made[r.index]] = `<small title="Desks 40%, area per desk 15%, spare area 15%, desks near glazing 15%, exit distance 15%. Options with errors, rooms reached through rooms, or fewer rooms and desks rank last.">Rank ${r.rank} of ${made.length} (score ${r.score})</small>`; });
   grid.innerHTML = OPTION_VARIANTS.map(v => {
     const V = LAYOUT_VARIANTS[v], s = OPT.sum[v], on = v === cur;
     const pic = OPT.plans[v] ? optThumb(OPT.plans[v]) : `<div class="opt-wait">${s && s.err ? 'Could not build' : 'Building…'}</div>`;
@@ -1456,7 +1539,7 @@ function renderOptions(tilesOnly) {
     const line2 = s && !s.err ? `${s.circ != null ? Math.round(s.circ) : '–'}% circulation · ${s.travel != null ? Math.round(s.travel) : '–'} m max to exit` : '';
     const line3 = s && !s.err ? (s.errors ? `<small class="bad">${s.errors} issue${s.errors > 1 ? 's' : ''} to fix</small>` : `<small>${s.warnings} warning${s.warnings === 1 ? '' : 's'}</small>`) : '';
     const arm = OPT.arm === v ? '<small class="bad">Click again to discard your edits</small>' : '';
-    return `<button class="opt${on ? ' on' : ''}" data-opt="${v}" title="${esc(V.blurb || V.label)}">${pic}<b>${esc(V.label)}${on ? ' · in use' : ''}</b><small>${esc(V.blurb || '')}</small>${s && s.ent ? `<small>Entrance: ${esc(s.ent)}</small>` : ''}${s && s.core ? `<small>Stairs, lifts, WCs: ${esc(s.core)}</small>` : ''}${line1 ? `<small>${line1}</small><small>${line2}</small>` : ''}${line3}${arm}</button>`;
+    return `<button class="opt${on ? ' on' : ''}" data-opt="${v}" title="${esc(V.blurb || V.label)}">${pic}<b>${esc(V.label)}${on ? ' · in use' : ''}</b><small>${esc(V.blurb || '')}</small>${s && s.ent ? `<small>Entrance: ${esc(s.ent)}</small>` : ''}${s && s.core ? `<small>Stairs, lifts, WCs: ${esc(s.core)}</small>` : ''}${line1 ? `<small>${line1}</small><small>${line2}</small>` : ''}${line3}${ranks[v] || ''}${arm}</button>`;
   }).join('');
   const sel = $('#optCode');
   if (sel && !sel.options.length) sel.innerHTML = Object.entries(CODE_PRESETS).map(([k, p]) => `<option value="${k}">${esc(p.label)}</option>`).join('');

@@ -155,7 +155,26 @@ const FURN = {
   tt:        { n:'Table Tennis Table', g:'F-EQUIP' },
   foos:      { n:'Foosball Table', g:'F-EQUIP' },
   tvc:       { n:'Media / TV Console', g:'F-STORAGE' },
-  gchair:    { n:'Gaming Chair', g:'F-SEATING' }
+  gchair:    { n:'Gaming Chair', g:'F-SEATING' },
+  // room templates (planning/rooms.js)
+  tv:        { n:'Wall-Mounted Display', g:'F-EQUIP' },
+  shelf:     { n:'Phone Booth Worktop Shelf', g:'F-TABLES' },
+  runner:    { n:'Side Return of L-Shaped Desk', g:'F-WORKSTATION' },
+  // ground-floor arrival and roof (floors.js)
+  backdrop:  { n:'Reception Feature Backdrop Wall', g:'F-EQUIP' },
+  turnstile: { n:'Access-Control Turnstile', g:'F-EQUIP' },
+  planter:   { n:'Planter Box', g:'F-EQUIP' },
+  gbench:    { n:'Landscape Bench', g:'F-SOFT' },
+  hvac:      { n:'HVAC Outdoor Unit', g:'F-EQUIP' },
+  // items added by hand on the Layout tab (detail/ui.js)
+  tread:     { n:'Treadmill', g:'F-EQUIP' },
+  cycle:     { n:'Exercise Cycle', g:'F-EQUIP' },
+  servery:   { n:'Servery Counter with Equipment', g:'F-EQUIP' },
+  fridge:    { n:'Refrigerator', g:'F-EQUIP' },
+  vending:   { n:'Vending Machine', g:'F-EQUIP' },
+  csofa:     { n:'Curved Lounge Sofa', g:'F-SOFT' },
+  wc:        { n:'WC Suite', g:'F-EQUIP' },
+  basin:     { n:'Wash Basin', g:'F-EQUIP' }
 };
 
 const STYLES = {
@@ -171,7 +190,7 @@ const STYLES = {
 
 // Usable (carpet / NIA) area per person — indicative ranges in m²
 const BENCH = [
-  { id:'IN-IT',   name:'India — IT/ITeS & GCC',        lo:5.5, typ:6.5, hi:7.5, desk:[1.2,0.6] },
+  { id:'IN-IT',   name:'India — IT/ITeS & GCC',        lo:5.5, typ:6.5, hi:7.5, desk:[1.2,0.7] },
   { id:'IN-CORP', name:'India — Corporate / BFSI',     lo:7.5, typ:8.5, hi:10,  desk:[1.35,0.6] },
   { id:'SEA',     name:'China & South-East Asia',      lo:8,   typ:9.5, hi:11,  desk:[1.4,0.7] },
   { id:'SG-HK',   name:'Singapore / Hong Kong',        lo:8,   typ:9,   hi:10.5,desk:[1.4,0.7] },
@@ -249,8 +268,13 @@ const ENTRANCE_STYLES = {
   foyer_vestibule:    { label: 'Foyer vestibule (two door lines)', leaves: 2, width: 1.8, depth: 2.4, min: 1.2, max: 3.0, minDepth: 2.1, swing: 'out', foyer: 'vestibule' },
   recessed_portal:    { label: 'Recessed portal', leaves: 2, width: 1.8, depth: 1.2, min: 1.0, max: 3.0, minDepth: 0.9, swing: 'out', foyer: 'recess' },
   sliding_glass:      { label: 'Sliding glass doors', leaves: 2, width: 2.4, depth: 1.5, min: 1.2, max: 4.0, swing: 'slide' },
-  dual_entry_service: { label: 'Main door + service door', leaves: 2, width: 1.8, depth: 1.5, min: 1.2, max: 3.0, swing: 'out', service: 1.0 }
+  dual_entry_service: { label: 'Main door + service door', leaves: 2, width: 1.8, depth: 1.5, min: 1.2, max: 3.0, swing: 'out', service: 1.0 },
+  grand_commercial:   { label: 'Grand entrance (canopy + sidelights)', leaves: 2, width: 2.4, depth: 1.8, min: 1.8, max: 3.6, swing: 'out', ground: true }
 };
+/* The styles on offer for a floor: the grand entrance belongs to the ground floor */
+const entranceStylesFor = kind => Object.fromEntries(Object.entries(ENTRANCE_STYLES).filter(([, s]) => !s.ground || kind === 'ground'));
+/* Bill of quantities heading for furniture outside the 22 matrix zones */
+const BOQ_OTHER = { name: 'Entrance, landscape & roof', spec: '' };
 /* Where each layout option puts its entrance, relative to the entrance set in Step 1 (the "front"). */
 const ENTRANCE_ANCHORS = {
   front:     'Front (as set in Step 1)', corner: 'Front corner', offset: 'Side wall, offset', daylight: 'Daylight side (right / east)', opposite: 'Opposite wall, same axis',
@@ -337,7 +361,7 @@ const MATRIX_RULES = { source: 'Workspace_Furniture_Requirements_Matrix.xlsx', r
    defaults layered on top of it, not values from the sheet. */
 const ZONE_PLANNING = {
   'Z-01': { near: ['Z-02', 'Z-10', 'Z-20'], pd: { desk: 1 } },
-  'Z-02': { avoid: ['Z-10', 'Z-13', 'Z-22'], pd: { pod1: 1, pod2: 1 } },
+  'Z-02': { avoid: ['Z-10', 'Z-13', 'Z-22'], pd: { pod1: 1, pod2: 1, desk: 1, shelf: 1 } },
   'Z-03': { door: 0.9, pd: { xdesk: 2 } },
   'Z-04': { door: 0.9, pd: { ddesk: 2 } },
   'Z-05': { door: 0.9, pd: { mdesk: 1 } },

@@ -247,7 +247,31 @@ function G() {
   };
 }
 
-function deskLayout(L, S, P, maxN, g) {
+/* Dense desk fields (planning/deskfield.js), only when the profile asks for them. The same solve gives the capacity while packing and the drawn desks.
+   site = what surrounds the field: { obst, open } in local coordinates (u along L, v along S); null = corridors along both long sides */
+const denseOn = P => !!P.dense && typeof solveDeskField === 'function';
+function deskSite(rect, hz, cols, corridors) {
+  const o = deskFieldOpen(rect, corridors), sh = (l, d) => l.map(([a, b]) => [a - d, b - d]), n = sh(o.n, rect.x), s = sh(o.s, rect.x), w = sh(o.w, rect.y), e = sh(o.e, rect.y);
+  const obst = (cols || []).map(colRect).filter(c => rectsOverlap(c, rect, 0.1)).map(c => hz ? { x: c.x - rect.x, y: c.y - rect.y, w: c.w, h: c.h } : { x: c.y - rect.y, y: c.x - rect.x, w: c.h, h: c.w });
+  return { obst, open: hz ? { n, s, w, e } : { n: w, s: e, w: n, e: s } };
+}
+function deskDense(L, S, P, maxN, g, site) {
+  const r = solveDeskField({ x: 0, y: 0, w: L, h: S }, { deskW: P.deskW, deskD: P.deskD, ...(P.denseAisle ? { aisle: P.denseAisle } : {}), max: maxN, obstacles: site ? site.obst : [], open: site ? site.open : null });
+  if (g) r.units.forEach(u => {
+    const R = (b, t) => g.r(b.x, b.y, b.w, b.h, t);
+    g.k++; R(u.desk, 'desk'); g.c(u.chair[0], u.chair[1], 0.26, 'task'); R(u.ped, 'ped'); if (u.screen) R(u.screen, 'screen');
+  });
+  return r.count;
+}
+function deskLenDense(n, S, P, maxL, at) {
+  const O = { deskW: P.deskW, deskD: P.deskD, ...(P.denseAisle ? { aisle: P.denseAisle } : {}) }, cap = L => deskCap(L, S, P, at && at(L));
+  if (at && cap(maxL) < n) return Infinity;
+  for (let L = 2.4; L <= maxL + 1e-6; L += 0.2) if (deskFieldBound(L, S, O) >= n && cap(L) >= n) return L;
+  return at ? maxL : Infinity;
+}
+
+function deskLayout(L, S, P, maxN, g, site) {
+  if (denseOn(P)) return deskDense(L, S, P, maxN, g, site);
   // layout variants may override the module (chair zone, row aisle, edge margin, cross-aisle, desks between cross-aisles)
   const dw = P.deskW, dd = P.deskD, cz = P.cz ?? 0.75, a = P.rowAisle ?? 1.2, m = P.deskMargin ?? 0.3, cross = P.cross ?? 1.5, cl = P.cl ?? 4;
   let pd = 2 * dd + 2 * cz, single = false;
@@ -281,8 +305,9 @@ function deskLayout(L, S, P, maxN, g) {
   }
   return count;
 }
-const deskCap = (L, S, P) => deskLayout(L, S, P, 1e9, null);
-function deskLen(n, S, P, maxL) {
+const deskCap = (L, S, P, site) => deskLayout(L, S, P, 1e9, null, site);
+function deskLen(n, S, P, maxL, at) {
+  if (denseOn(P)) return deskLenDense(n, S, P, maxL, at);
   for (let L = 2.4; L <= maxL + 1e-6; L += 0.2) if (deskCap(L, S, P) >= n) return L;
   return Infinity;
 }
@@ -314,7 +339,7 @@ function tableRoom(g, L, S, seats, kind) {
 }
 
 const GEN = {
-  'Z-01': (g, L, S, z, P) => deskLayout(L, S, P, z.n, g),
+  'Z-01': (g, L, S, z, P) => deskLayout(L, S, P, z.n, g, g.site),
   'Z-02': (g, L, S, z) => {
     const rows = S >= 3.6 ? 2 : 1; let placed = 0;
     for (let r = 0; r < rows; r++) {
@@ -466,14 +491,21 @@ function lounge(g, L, S, kind) {
   return n;
 }
 
-function furnish(zone, P, cols) {
+function furnish(zone, P, cols, corridors) {
   const { x, y, w, h } = zone.rect, hz = zone.hz ?? (w >= h), L = hz ? w : h, S = hz ? h : w;
   const g = G();
   const toG = (u, v, lu, lv) => hz ? { x: x + u, y: y + v, w: lu, h: lv } : { x: x + v, y: y + u, w: lv, h: lu };
   const near = (cols || []).filter(c => rectsOverlap(colRect(c), zone.rect, 0.1));
   if (near.length) g.blk = (u, v, lu, lv) => { const r = toG(u, v, lu, lv); return near.some(c => rectsOverlap(colRect(c), r, 0.05)); };
-  const fn = GEN[zone.zid];
+  if (zone.zid === 'Z-01' && corridors && denseOn(P)) g.site = deskSite(zone.rect, hz, cols, corridors);
+  const own = typeof roomGen === 'function' ? roomGen(zone, P) : null, fn = own || GEN[zone.zid];
+  let flip = false;
+  if (own && zone.tpl && corridors) {   // template rooms: the desk or screen wall goes to the end away from the corridor
+    const at = u => { const p = toG(u, S * 0.5, 0, 0); return corridors.some(k => p.x > k.x && p.x < k.x + k.w && p.y > k.y && p.y < k.y + k.h); }, blk = g.blk;
+    flip = at(-0.15) && !at(L + 0.15); if (flip && blk) g.blk = (u, v, lu, lv) => blk(L - u - lu, v, lu, lv);
+  }
   let n = fn ? fn(g, L, S, zone, P) : 0;
+  if (flip) g.items.forEach(it => { it.u = L - it.u - (it.sh === 'c' ? 0 : it.lu); });
   let furn = g.items.map(it => {
     const o = it.sh === 'c'
       ? (hz ? { sh: 'c', t: it.t, cx: x + it.u, cy: y + it.v, r: it.rad } : { sh: 'c', t: it.t, cx: x + it.v, cy: y + it.u, r: it.rad })
@@ -501,13 +533,18 @@ function furnish(zone, P, cols) {
 /* tune / dry are internal: a layout option that does not suit the floor is re-solved with looser settings (archVariantOf),
    dry returns only the fit score of the packed plan */
 function buildPlan(S, tune, dry) {
+  if (S.floors && typeof floorBuildInput === 'function') { S = floorBuildInput(S); if (S.plan) return S.plan; }   // one floor of a building (floors.js)
+  if (!S.roomMode && typeof roomSolve === 'function' && roomsOn(S) && archCfg(S).enabled && archCfg(S).variant !== 'legacy') return roomSolve(S, tune, dry);   // planning/rooms.js
   // V = circulation-first layout variant (arch.js); null keeps the original packing exactly
   let V = null;
   try { V = typeof archVariantOf === 'function' ? archVariantOf(S, tune) : null; } catch (e) { V = null; }
+  const RT = V && S.roomMode ? ROOM_RULES : null, loop = RT && (S.roomMode === 'double' || S.roomMode === 'single');   // room templates
+  if (loop) V = { ...V, ring: 'full', ring2: null, roomLoop: S.roomMode, facadeLoop: false }; else if (RT && S.roomMode === 'inner') V = { ...V, roomsInterior: true };
   // stairs, lifts and washrooms: this option's own arrangement, when they are free to move (arch.js)
   if (V) { try { S = archCoreInput(S, V.name) || S; } catch (e) { /* keep them as drawn */ } }
-  const pts = floorPts(S), cores = S.floor.cores, prog = program(S), P = { ...prog.P, deskW: S.profile.deskW, deskD: S.profile.deskD, ...(V ? V.desk : {}) };
-  const RD = S.profile.roomDepth;
+  const pts = floorPts(S), cores = S.floor.cores, prog = program(S), P = { ...prog.P, deskW: S.profile.deskW, deskD: S.profile.deskD, ...(V ? V.desk : {}), ...(S.profile.denseDesks ? { dense: true, ...(S.profile.denseAisle ? { denseAisle: Math.max(1, +S.profile.denseAisle || 1.2) } : {}) } : {}), ...(RT ? { rooms: true } : {}) };
+  const dense = denseOn(P), siteOf = (rect, hz) => dense ? deskSite(rect, hz, prog.area.cols, corridors) : undefined;
+  const RD = RT ? RT.row : S.profile.roomDepth;
   let ent = entrancePt(S, pts);
   let C = S.profile.aisle;
   const roomBands = [], openBands = [], corridors = [], warnings = [];
@@ -520,18 +557,20 @@ function buildPlan(S, tune, dry) {
       const E = archSolveEntrance(S, pts, cores, prog.area.cols, V, C); if (E) ent = E.at;
       reserved = archReserveCirculation(S, pts, cores, ent, C, V, prog.area.cols, E);
     } catch (e) { reserved = { rects: [], spine: [], ring: [] }; ent = entrancePt(S, pts); }
+    if (S.floorKind === 'ground') { try { reserved.hall = floorHall(S, pts, cores, reserved, prog); } catch (e) { reserved.hall = null; } }   // arrival hall (floors.js)
     reserved.rects.forEach(r => corridors.push({ ...r }));
   }
-  const solid = reserved.foyer ? cores.concat([reserved.foyer]) : cores;   // cores plus the entrance vestibule / recess
+  const solid = cores.concat(reserved.foyer ? [reserved.foyer] : [], reserved.hall ? reserved.hall.parts.map(p => p.rect) : []);   // cores plus the entrance vestibule / recess and the arrival hall
   const rects = decompose(pts, reserved.rects.length ? solid.concat(reserved.rects) : solid);
   if (!isOrtho(pts)) warnings.push('Floor outline has angled edges — the layout engine treats it as rectilinear. Draw with orthogonal edges for best results.');
 
   const colsR = V ? (prog.area.cols || []).map(colRect) : [];
   rects.forEach(r => {
-    const hz = r.w >= r.h, L = hz ? r.w : r.h, D = hz ? r.h : r.w;
+    const hz = RT && S.roomMode === 'ends' && Math.min(r.w, r.h) >= 7 ? r.w < r.h : r.w >= r.h, L = hz ? r.w : r.h, D = hz ? r.h : r.w;
     const loInt = hz ? pip([r.x + r.w / 2, r.y - 0.3], pts) : pip([r.x - 0.3, r.y + r.h / 2], pts);
     const hiInt = hz ? pip([r.x + r.w / 2, r.y + r.h + 0.3], pts) : pip([r.x + r.w + 0.3, r.y + r.h / 2], pts);
     const mkSeq = rd => {
+      if (loop && reserved.loop) return D < 2.4 ? [] : [[arWithin(reserved.loop, r, 0.02) && D >= 2.6 && (D <= 5 || D >= 7 && D <= RT.block + 0.2) ? 'room' : 'open', D]];
       if (D >= 2 * RD + 2 * C + 12) return [['room', rd], ['corr', C], ['open', D - 2 * rd - 2 * C], ['corr', C], ['room', rd]];
       // legacy puts rooms toward the interior; circulation-first puts them on the facade side so the open area stays connected
       if (D >= RD + C + 4.2) { const q = [['room', rd], ['corr', C], ['open', D - rd - C]]; if (V ? (V.roomsInterior ? (hiInt && !loInt) : (loInt && !hiInt)) : (hiInt && !loInt)) q.reverse(); return q; }
@@ -569,18 +608,21 @@ function buildPlan(S, tune, dry) {
   const byId = id => rowsOn.find(r => r.z.id === id);
   const roomOrder = (V && V.roomOrder) || ['Z-06', 'Z-07', 'Z-09', 'Z-12', 'Z-08', 'Z-03', 'Z-04', 'Z-05', 'Z-21', 'Z-14', 'Z-19', 'Z-22'];
   const roomItems = [];
+  const pods = byId('Z-02'); let podsLeft = pods ? pods.qty : 0, focus = [];
   roomOrder.forEach(id => { const r = byId(id); if (!r) return; for (let i = 0; i < r.qty; i++) roomItems.push({ r, z: r.z, area: r.unit, seats: r.seats, label: r.qty > 1 ? `${r.z.short} ${i + 1}` : r.z.short }); });
+  if (RT) { const g = roomProgramme(roomItems, S.zones, pods, S.roomGrouped); roomItems.splice(0, roomItems.length, ...g.rooms); focus = g.focus; }
 
   const zones = [];
   // uid: stable zone id so doors stay attached to their room through edits, undo, save / load
-  const mk = (it, rect, enclosed) => { const z = { zid: it.z.id, label: it.label, rect, enclosed, seats: it.seats, n: it.n, count: it.count, cat: it.z.cat, uid: 'z' + (zones.length + 1) }; zones.push(z); return z; };
+  const mk = (it, rect, enclosed) => { const z = { zid: it.z.id, label: it.label, rect, enclosed, seats: it.seats, n: it.n, count: it.count, cat: it.z.cat, uid: 'z' + (zones.length + 1), ...(it.tpl ? { tpl: it.tpl } : {}) }; zones.push(z); return z; };
 
   // front of house belongs at the door. Where only a room band reaches the entrance, reception, waiting and security take its nearest stretch
   // before the rooms are placed; otherwise they are cut from the closest open band further down.
   const FOH = ['Z-18', 'Z-16', 'Z-17'], door = reserved && (reserved.inner || ent); let front = null;
   const fohItems = () => FOH.flatMap(id => { const r = byId(id); return r ? Array.from({ length: r.qty }, (_, i) => ({ r, z: r.z, area: r.unit, seats: r.seats, label: r.qty > 1 ? `${r.z.short} ${i + 1}` : r.z.short })) : []; });
   const takeFront = (bands, items) => { const f = items.length ? archFrontBlock(bands, items.map(i => i.area), door, seg) : null; if (!f) return false; items.forEach((it, i) => mk(it, f.rects[i], false)); bands.splice(f.band, 1, ...f.rest); return true; };
-  if (V) {
+  if (reserved.hall) { floorHallZones(reserved.hall, zones, byId); front = reserved.hall.foh; }
+  if (V && !front) {
     const items = fohItems(), areas = items.map(i => i.area), a = items.length ? archFrontReach(openBands, areas, door, seg) : 0;
     if (a > 12 && archFrontReach(roomBands, areas, door, seg, true) < a - 6) front = takeFront(roomBands, items);
   }
@@ -590,9 +632,15 @@ function buildPlan(S, tune, dry) {
   // a room band that backs onto the interior gets a link corridor through it at its entrance end,
   // so its band corridor joins the rest of the circulation instead of being boxed in by rooms
   if (V) roomBands.forEach((b, i) => {
-    if (!(b.outerInt && b.L >= C + 4.8)) return;
+    if (!(b.outerInt && b.L >= C + 4.8) || (loop && reserved.loop)) return;
     const k = archBandLink(b, seg, C, colsR); corridors.push(k); cur[i] = b.hz ? k.w : k.h;
   });
+  if (RT) {                                                 // templates: modules of rooms, back to back where the band has a corridor on both sides
+    const bands = roomBands.map((b, i) => ({ ...b, ...seg(b, cur[i], b.L - cur[i]), L: b.L - cur[i] })).filter(b => b.L > 0.05), n0 = focus.length;
+    const pk = roomPack(bands, roomItems, focus, corridors, colsR, archPresetOf(archCfg(S)).doorMin);
+    pk.rooms.forEach(x => mk(x.it, x.rect, true));
+    podsLeft -= n0 - focus.length; openBands.push(...pk.open); overflow.push(...roomItems); roomItems.length = 0; roomBands.length = 0;
+  }
   roomItems.forEach(it => {
     for (let i = 0; i < roomBands.length; i++) {
       const b = roomBands[i], w = Math.max(2.4, it.area / b.D);
@@ -610,14 +658,15 @@ function buildPlan(S, tune, dry) {
 
   // open items
   const openItems = [];
-  const pushOpen = (id, extra) => { const r = byId(id); if (!r) return; for (let i = 0; i < (extra?.once ? 1 : r.qty); i++) openItems.push({ r, z: r.z, area: extra?.once ? r.qty * r.unit : r.unit, seats: r.seats, split: !!r.z.split, flex: !!r.z.flex, label: (!extra?.once && r.qty > 1) ? `${r.z.short} ${i + 1}` : r.z.short, count: extra?.once ? r.qty : undefined }); };
-  const deskRow = byId('Z-01'), pods = byId('Z-02');
+  const pushOpen = (id, extra) => { let r = byId(id); if (!r) return; if (RT && r.z.flex && !extra && r.qty > RT.social) r = { ...r, qty: RT.social, unit: r.unit * r.qty / RT.social };   // fewer, larger open settings
+    for (let i = 0; i < (extra?.once ? 1 : r.qty); i++) openItems.push({ r, z: r.z, area: extra?.once ? r.qty * r.unit : r.unit, seats: r.seats, split: !!r.z.split, flex: !!r.z.flex, label: (!extra?.once && r.qty > 1) ? `${r.z.short} ${i + 1}` : r.z.short, count: extra?.once ? r.qty : undefined }); };
+  const deskRow = byId('Z-01');
   const openOrder = (V && V.openOrder) || ['Z-18', 'Z-16', 'Z-17', 'rooms', 'Z-01', 'Z-02', 'Z-10', 'Z-11', 'Z-20', 'Z-15', 'Z-13'];
   openOrder.forEach(key => {
     if (front && FOH.includes(key)) return;
     if (key === 'rooms') { if (overflow.length) openItems.push({ cluster: true, rooms: overflow, label: 'rooms', area: overflow.reduce((s, r) => s + r.area, 0) }); }
     else if (key === 'Z-01') { if (deskRow) openItems.push({ r: deskRow, z: deskRow.z, kind: 'desk', n: deskRow.qty, label: deskRow.z.short }); }
-    else if (key === 'Z-02') { if (pods) { let left = pods.qty; while (left > 0) { const c = Math.min(6, left); openItems.push({ r: pods, z: pods.z, area: c * pods.unit, count: c, label: pods.z.short }); left -= c; } } }
+    else if (key === 'Z-02') { if (pods) { let left = podsLeft; while (left > 0) { const c = Math.min(6, left); openItems.push({ r: pods, z: pods.z, area: c * pods.unit, count: c, label: pods.z.short }); left -= c; } } }
     else pushOpen(key, key === 'Z-20' || key === 'Z-13' ? { once: true } : undefined);
   });
 
@@ -641,6 +690,13 @@ function buildPlan(S, tune, dry) {
   const spare = [];
   // circulation-first overflow rooms: one row of rooms per band, every room fronting a corridor (arch.js solves the row)
   const placeClusterV2 = (b, c0, rem, it) => {
+    if (RT && b.D >= 5.7 && b.D <= 9) {                      // deep band with a corridor on both sides: rooms back to back
+      const s = seg(b, c0, rem), bd = { ...s, hz: b.hz, L: rem, D: b.D };
+      if (roomStretches(bd, corridors).some(k => k.lo && k.hi)) {
+        const pk = roomPack([bd], it.rooms, focus, corridors, colsR, archPresetOf(archCfg(S)).doorMin);
+        if (pk.rooms.length) { pk.rooms.forEach(x => mk(x.it, x.rect, true)); spare.push(...pk.open.map(o => ({ x: o.x, y: o.y, w: o.w, h: o.h }))); return rem; }
+      }
+    }
     const row = archRoomRow(b, c0, rem, it.rooms, RD, C, pts, corridors, seg, V.openRows); if (!row) return 0;
     row.rooms.forEach(x => mk(it.rooms[x.i], x.rect, true));
     if (row.corridor) corridors.push(row.corridor);
@@ -656,10 +712,10 @@ function buildPlan(S, tune, dry) {
       if (used > 0) { c += used; if (!it.rooms.length) q.shift(); continue; }
     }
     if (it.kind === 'desk') {
-      const need = deskLen(it.n, b.D, P, rem);
+      const need = deskLen(it.n, b.D, P, rem, L => siteOf(seg(b, c, L), b.hz));
       if (need <= rem + 1e-6) { const z = mk({ ...it }, seg(b, c, need), false); z.n = it.n; z.hz = b.hz; c += need; q.shift(); }
       else {
-        const cap = deskCap(rem, b.D, P);
+        const cap = deskCap(rem, b.D, P, siteOf(seg(b, c, rem), b.hz));
         if (cap > 0) { const z = mk({ ...it }, seg(b, c, rem), false); z.n = cap; z.hz = b.hz; it.n -= cap; }
         else spare.push(seg(b, c, rem));
         bi++; c = 0;
@@ -679,13 +735,14 @@ function buildPlan(S, tune, dry) {
       }
       if (i > 0) { c += used; it.rooms = it.rooms.slice(i); if (!it.rooms.length) q.shift(); continue; }
     }
-    const w = it.cluster ? Infinity : Math.max(2.0, it.area / b.D);
+    const w = it.cluster ? Infinity : Math.max(RT && it.flex ? 3.4 : 2.0, it.area / b.D);
     if (w <= rem + 1e-6) { mk(it, seg(b, c, w), !!it.room); c += w; q.shift(); continue; }
     if (it.split && rem >= 2.4) {
       const part = { ...it, area: rem * b.D };
       if (it.seats) { part.seats = Math.round(it.seats * (rem * b.D) / it.area); it.seats -= part.seats; }
       mk(part, seg(b, c, rem), false); it.area -= rem * b.D; bi++; c = 0; continue;
     }
+    if (RT && it.flex && rem >= 3.4 && w * 0.4 <= rem) { mk(it, seg(b, c, rem), false); q.shift(); bi++; c = 0; continue; }   // an open setting may be smaller than asked for
     const j = q.findIndex((x, k) => k > 0 && (x.kind === 'desk' || x.split));
     if (j > 0 && rem >= 2.4) { const [x] = q.splice(j, 1); q.unshift(x); continue; }
     spare.push(seg(b, c, rem)); bi++; c = 0;
@@ -704,14 +761,14 @@ function buildPlan(S, tune, dry) {
       for (let qi = 0; qi < q.length && !used; qi++) {
         const it = q[qi];
         if (it.kind === 'desk') {
-          const need = Math.min(L, deskLen(it.n, D, P, L)), len = need === Infinity ? L : need, cap = deskCap(len, D, P);
+          const site = l => siteOf(hz ? { ...rc, w: l } : { ...rc, h: l }, hz), need = Math.min(L, deskLen(it.n, D, P, L, site)), len = need === Infinity ? L : need, cap = deskCap(len, D, P, site(len));
           if (cap <= 0) continue;
           const z = mk({ ...it }, hz ? { ...rc, w: len } : { ...rc, h: len }, false); z.n = Math.min(cap, it.n); z.hz = hz; it.n -= z.n; if (it.n <= 0) q.splice(qi, 1);
           used = len;
         } else if (it.cluster) {
           const u = placeClusterV2({ x: rc.x, y: rc.y, w: rc.w, h: rc.h, hz, L, D, rev: false }, 0, L, it);
           if (u > 0) { if (!it.rooms.length) q.splice(qi, 1); used = u; }
-        } else if (it.area <= rc.w * rc.h * 1.05) {
+        } else if (it.area * (RT && it.flex && D >= 2.4 ? 0.4 : 1) <= rc.w * rc.h * 1.05) {
           const len = Math.min(L, Math.max(2.0, it.area / D));
           mk(it, hz ? { ...rc, w: len } : { ...rc, h: len }, false); q.splice(qi, 1); used = len;
         }
@@ -723,7 +780,7 @@ function buildPlan(S, tune, dry) {
     const rc = spare[si], hz = rc.w >= rc.h, L = hz ? rc.w : rc.h, D = hz ? rc.h : rc.w;
     const it = q[0];
     if (it.kind === 'desk') {
-      const need = Math.min(L, deskLen(it.n, D, P, L)), cap = deskCap(need === Infinity ? L : need, D, P);
+      const site = l => siteOf(hz ? { ...rc, w: l } : { ...rc, h: l }, hz), need = Math.min(L, deskLen(it.n, D, P, L, site)), cap = deskCap(need === Infinity ? L : need, D, P, site(need === Infinity ? L : need));
       if (cap <= 0) continue;
       const len = need === Infinity ? L : need, part = hz ? { ...rc, w: len } : { ...rc, h: len };
       const z = mk({ ...it }, part, false); z.n = Math.min(cap, it.n); z.hz = hz; it.n -= z.n; if (it.n <= 0) q.shift();
@@ -736,39 +793,46 @@ function buildPlan(S, tune, dry) {
       si--;
     }
   }
-  spare.forEach(rc => { if (rc.w * rc.h >= 4) zones.push({ zid: 'SPARE', label: 'Flex / Expansion', rect: rc, enclosed: false, cat: null, furn: [] }); });
+  spare.forEach(rc => { if (rc.w * rc.h >= (S.floorKind === 'ground' ? 0.5 : RT ? 0.05 : 4)) zones.push({ zid: 'SPARE', label: 'Flex / Expansion', rect: rc, enclosed: false, cat: null, furn: [] }); });
 
+  if (RT) { const num = {}; zones.forEach(z => { if (z.tpl && z.zid === 'Z-02') { num[z.tpl] = (num[z.tpl] || 0) + 1; z.label += ' ' + num[z.tpl]; } }); roomMerge(zones, corridors); }
   // circulation is finished before any furniture: join cut-off areas, widen corridors pinched by columns, back one-sided rooms with an aisle
   if (V) {
     const step = fn => { try { fn(); } catch (e) { /* keep as packed */ } };
     step(() => archLinkComponents(zones, corridors, pts, ent, reserved.inner || reserved.entryAt, C));
     step(() => archRelieveCorridors(corridors, zones, pts, solid, prog.area.cols, C));
     step(() => archEnsureAccess({ pts, cores, cols: prog.area.cols, zones, corridors, arch: { entrance: reserved.entrance } }, Math.max(V.corrMin, Math.min(C, 1.2))));
+    if (RT) step(() => roomMerge(zones, corridors));
   }
 
   // furnish
   const cols = prog.area.cols;
-  zones.forEach(z => { if (z.zid !== 'SPARE') furnish(z, P, cols); });
+  zones.forEach(z => { if (z.zid !== 'SPARE') furnish(z, P, cols, corridors); });
   // circulation-first: desks lost to columns are made up in leftover flex pieces (largest first)
   if (V && deskRow) {
     let short = deskRow.qty - zones.filter(z => z.zid === 'Z-01').reduce((t, z) => t + (z.placedN || 0), 0);
     zones.filter(z => z.zid === 'SPARE' && Math.min(z.rect.w, z.rect.h) >= 2.4).sort((a, b) => b.rect.w * b.rect.h - a.rect.w * a.rect.h).forEach(sp => {
       if (short <= 0) return;
       const z = { zid: 'Z-01', label: deskRow.z.short, rect: sp.rect, enclosed: false, n: short, cat: deskRow.z.cat, uid: 'z' + (zones.length + 1) };
-      furnish(z, P, cols);
+      furnish(z, P, cols, corridors);
       if (z.placedN > 0) { zones[zones.indexOf(sp)] = z; short -= z.placedN; }
     });
   }
+  if (S.floorKind === 'ground') floorFill({ pts, cores, cols, zones, corridors, P, arch: V ? { entrance: reserved.entrance } : null });   // no blank areas on a ground floor (floors.js)
   if (V) {
     const fit = archFit({ pts, cores, cols, zones, corridors, arch: { entrance: reserved.entrance } }, deskRow ? deskRow.qty : 0, q.flatMap(i => i.cluster ? i.rooms : []).length, V.corrMin);
     if (dry) return fit;
     if (tune == null && fit < 0.985) {
       let bt = null, bf = fit + 0.01;
-      for (const t of [4, 1, 8, 5, 9, 12, 13].concat(V.bandSort === 'core' ? [17, 21, 25] : [], [2, 3, 7, 10, 15], V.bandSort === 'core' ? [19] : [])) if (!(t & 2) || (fit < 0.93 && (V.cross || V.radial || V.facadeLoop || V.ring2))) {   // the option's own corridors go last
+      for (const t of RT ? [4, 1, 8, 5] : [4, 1, 8, 5, 9, 12, 13].concat(V.bandSort === 'core' ? [17, 21, 25] : [], [2, 3, 7, 10, 15], V.bandSort === 'core' ? [19] : [])) if (!(t & 2) || (fit < 0.93 && (V.cross || V.radial || V.facadeLoop || V.ring2))) {   // the option's own corridors go last
         const f = buildPlan(S, t, true); if (f > bf) { bf = f + 0.01; bt = t; } if (f >= 0.985) break; }
-      if (bt != null) return archRescue(S, buildPlan(S, bt));
+      if (bt != null) return S.roomPre ? buildPlan(S, bt) : archRescue(S, buildPlan(S, bt));
     }
   }
+  const lost = q.reduce((n, i) => n + (i.kind === 'desk' ? 0 : i.cluster ? i.rooms.length : 1), 0);   // programme items without a place, desks apart
+  if (S.roomPre) return { pts, cores, cols, zones, corridors, area: prog.area, arch: { envelope: { glazing: arGlazing({ pts, cores, cols, zones, corridors, arch: { entrance: reserved.entrance } }, archCfg(S), []) } }, lost, tune: tune || 0 };   // packed and furnished only, to shortlist room arrangements
+  const useSpare = () => { roomUse(zones).forEach(z => furnish(z, P, cols, corridors)); for (let i = zones.length - 1; i >= 0; i--) if (zones[i].zid === 'SPARE') zones.splice(i, 1); };   // no nameless areas: larger leftovers get a use, slivers stay open floor
+  if (RT && !(dense && deskRow && zones.reduce((t, z) => t + (z.zid === 'Z-01' ? z.placedN || 0 : 0), 0) < deskRow.qty)) useSpare();
   const clash = zones.reduce((s, z) => s + (z.colClash || 0), 0);
   if (clash) warnings.push(`${clash} furniture items were left out where they clashed with structural columns.`);
   const inCorr = cols.filter(c => corridors.some(r => rectsOverlap(colRect(c), r, -0.01))).length;
@@ -777,10 +841,25 @@ function buildPlan(S, tune, dry) {
   // architectural layer: doors, envelope, furniture repair, reachability / egress diagnostics (arch.js).
   // Additive: if it is missing or fails, the plan stays exactly as packed above.
   let arch = null;
-  if (typeof archPostProcess === 'function') {
-    try { arch = archPostProcess({ pts, cores, cols, zones, corridors, ent, P, prog, reserved }, S); }
+  const post = () => {
+    try { arch = archPostProcess({ pts, cores, cols, zones, corridors, ent, P, prog, reserved, ...(S.floorKind ? { floorKind: S.floorKind } : {}) }, S); }
     catch (e) { arch = null; zones.forEach(z => { delete z.archRepaired; }); warnings.push(`Architectural checks could not run on this layout (${(e && e.message) || e}); it is shown as packed.`); }
+  };
+  if (typeof archPostProcess === 'function') post();
+  if (dense && arch && deskRow && !S.floorKind) {   // desks given up to door landings are made up in leftover pieces, then doors and checks run once more
+    let short = deskRow.qty - zones.reduce((t, z) => t + (z.zid === 'Z-01' ? z.placedN || 0 : 0), 0), added = 0;
+    if (short > 0) zones.filter(z => z.zid === 'SPARE').sort((a, b) => b.rect.w * b.rect.h - a.rect.w * a.rect.h).forEach(sp => {
+      if (short <= 0) return;
+      const z = { zid: 'Z-01', label: deskRow.z.short, rect: sp.rect, enclosed: false, n: short, cat: deskRow.z.cat, uid: sp.uid };
+      furnish(z, P, cols, corridors); if (z.placedN > 0) { zones[zones.indexOf(sp)] = z; short -= z.placedN; added++; }
+    });
+    if (added) post();
   }
+
+  if (RT && zones.some(z => z.zid === 'SPARE')) { useSpare(); post(); }
+
+  // dense desk fields: check the finished desks again, independently of the solver
+  const deskCheck = dense ? deskCheckNote({ zones, corridors, cols, P, warnings }) : null;
 
   // unplaced
   const unplaced = q.flatMap(i => i.kind === 'desk' ? [`${i.n} workstations`] : i.cluster ? i.rooms.map(r => r.label) : [i.label]);
@@ -799,13 +878,17 @@ function buildPlan(S, tune, dry) {
 
   const plan = { pts, cores, cols, area: prog.area, zones, corridors, ent, prog, desksPlaced, desksReq, warnings, P, bb: bbox(pts), created: new Date(), rot: 0 };
   if (arch) { plan.arch = arch; plan.variant = arch.cfg.variant; }
+  if (deskCheck) plan.deskCheck = deskCheck;
+  if (RT) plan.lost = lost;
+  if (S.floorKind) { floorTag(plan, S); if (!arch) floorDress(plan, []); plan.emptyRoomCount = emptyRooms(plan).length; }
   const turns = Math.round(((S.layoutRot || 0) % 360 + 360) % 360 / 90);
   for (let i = 0; i < turns; i++) rotatePlan(plan, 1);
   if (plan.arch) {
     try { turns ? archRevalidate(plan) : (arSummarize(plan), plan.arch._sig = arSig(plan, archCfg(S))); }
     catch (e) { plan.arch = null; }
   }
-  return V && tune == null ? archRescue(S, plan) : plan;
+  const out = V && tune == null ? archRescue(S, plan) : plan;
+  return S.floorKind === 'ground' && tune == null && !S.hallTry && out.arch && out.arch.diag.counts.errors ? floorHallRetry(S, out) : out;
 }
 
 /* Rotate the whole plan by 90° (dir 1 = clockwise on screen, -1 = anticlockwise), keeping it at the same origin */
@@ -837,7 +920,7 @@ function rotItems(items, cx, cy) {
   return items.map(f => {
     if (f.sh === 'c') return { ...f, cx: cx - (f.cy - cy), cy: cy + (f.cx - cx) };
     const mx = f.x + f.w / 2, my = f.y + f.h / 2, nx = cx - (my - cy), ny = cy + (mx - cx);
-    return { ...f, x: nx - f.h / 2, y: ny - f.w / 2, w: f.h, h: f.w };
+    return { ...f, x: nx - f.h / 2, y: ny - f.w / 2, w: f.h, h: f.w, ...(typeof f.q === 'number' ? { q: (f.q + 1) % 4 } : {}) };
   });
 }
 const itemBox = f => f.sh === 'c' ? { x: f.cx - f.r, y: f.cy - f.r, w: 2 * f.r, h: 2 * f.r } : { x: f.x, y: f.y, w: f.w, h: f.h };
@@ -845,6 +928,18 @@ function unionBox(boxes) {
   if (!boxes.length) return null;
   const x = Math.min(...boxes.map(b => b.x)), y = Math.min(...boxes.map(b => b.y));
   return { x, y, w: Math.max(...boxes.map(b => b.x + b.w)) - x, h: Math.max(...boxes.map(b => b.y + b.h)) - y };
+}
+/* Areas nobody has given a purpose: unassigned slab, a room or programmed area without furniture, an unnamed custom area.
+   Ground and terrace layouts are solved until this is empty (floorFill / floorDress in floors.js, checked in archValidate). */
+function emptyRooms(plan) {
+  return plan.zones.filter(z => z.zid === 'SPARE' || !(z.furn || []).length && (z.enclosed || z.zid !== 'CUSTOM' || !z.role));
+}
+/* Dense desk fields: re-check the clear route to every desk and keep one note about it */
+function deskCheckNote(plan) {
+  const k = deskAccessCheck(plan, plan.P.denseAisle), cut = k.desks - k.served, i = plan.warnings.findIndex(w => /clear route to a corridor\.$/.test(w));
+  if (i >= 0) plan.warnings.splice(i, 1);
+  if (cut) plan.warnings.push(`${cut} workstation${cut > 1 ? 's have' : ' has'} no ${k.clear} m clear route to a corridor.`);
+  return k;
 }
 /* Recount desks / seats after manual edits */
 function recountPlan(plan) {
@@ -854,6 +949,7 @@ function recountPlan(plan) {
     else if (['Z-06', 'Z-07', 'Z-08', 'Z-09', 'Z-12', 'Z-13'].includes(z.zid)) z.placedN = (z.furn || []).filter(f => /chair|stool/.test(f.t)).length;
   });
   plan.desksPlaced = plan.zones.filter(z => z.zid === 'Z-01').reduce((s, z) => s + (z.placedN || 0), 0);
+  if (plan.deskCheck && plan.P && denseOn(plan.P)) plan.deskCheck = deskCheckNote(plan);
 }
 
 /* ---------- BOQ ---------- */

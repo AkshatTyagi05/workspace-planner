@@ -33,4 +33,13 @@ const FIX_NEW = {
   rotated_l: () => { const s = FIX.l_shape_agile(); s.layoutRot = 180; s.floor.ent = { side: 'W', pos: 0.4 }; return s; },
   tiny_plate: () => { const s = base(); Object.assign(s.floor, { L: 14, W: 10, cores: [], columns: [] }); Object.assign(s.profile, { hc: 10, cxo: 1, dir: 0, mgr: 1 }); return s; }
 };
-module.exports = { FIX, FIX_NEW, base, clone, typicalCore };
+// Buildings. The open floor is the office floor, so its own state is the same as in FIX.
+const withFloors = s => Object.assign(s, { floorId: 'floor_1', floors: [{ id: 'ground', name: 'Ground floor', kind: 'ground' }, { id: 'floor_1', name: 'Floor 1', kind: 'office', anchor: true }, { id: 'terrace', name: 'Terrace', kind: 'terrace' }] });
+const FIX_FLOORS = {
+  three_floors: () => withFloors(base()),
+  l_shape_rotated: () => { const s = withFloors(FIX.l_shape_agile()); s.layoutRot = 90; return s; },
+  u_shape: () => withFloors(FIX.u_shape_trad()),
+  t_shape: () => withFloors(FIX.t_shape_abw()),
+  moving_core: () => { const s = withFloors(base()); s.floor.coreMode = 'vary'; s.arch = { variant: 'hub' }; return s; }
+};
+module.exports = { FIX, FIX_NEW, FIX_FLOORS, base, clone, typicalCore };

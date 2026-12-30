@@ -280,6 +280,14 @@ function archReserveCirculation(S, pts, cores, ent, C, V, cols, E) {
       if (on.W) strips.push({ x: bb.x - C, y: bb.y, w: C, h: bb.h });
       if (on.E) strips.push({ x: bb.x + bb.w, y: bb.y, w: C, h: bb.h });
       strips.forEach(s => arPieces(s, pts, obst.concat(out.rects), C).forEach(p => { if (Math.max(p.w, p.h) >= 1.0) { p.role = 'ring'; out.rects.push(p); out.ring.push(p); } }));
+      // room templates: a loop one room block out from the main core (planning/rooms.js)
+      if (V.roomLoop && !out.loop && !arClusters(cores, 0.05).some(o => { const u = unionBox(o); return u.w * u.h > bb.w * bb.h + 0.01; })) {
+        const lp = roomLoop(bb, arGrow(bb, C), pts, C, V.roomLoop);
+        if (lp.any) {
+          out.loop = lp.inner; lp.strips.forEach(s => arPieces(s, pts, obst.concat(out.rects), C).forEach(p => { if (Math.max(p.w, p.h) >= 1.0) { p.role = 'ring'; out.rects.push(p); out.ring.push(p); } }));
+          lp.links.forEach(s => { const vert = s.w === C && s.h !== C; let t = s; for (let k = 0; k <= 30; k++) { const d = (k % 2 ? 1 : -1) * Math.ceil(k / 2) * 0.2, q = vert ? { ...s, x: s.x + d } : { ...s, y: s.y + d }; if (!colR.some(c => arInter(c, q))) { t = q; break; } } put([t], 'link'); });
+        }
+      }
       // racetrack: a second loop one room-depth out, so a ring of rooms sits between two corridors
       if (V.ring2) {
         const off = C + (V.ring2 === 'room' ? (S.profile.roomDepth || 4.8) : +V.ring2), ob = arGrow(bb, off);
@@ -433,6 +441,7 @@ function arBalconyEdge(A, A2, B2, B, e, sp) {
 const arMouth = plan => { const E = plan.arch && plan.arch.entrance; if (!E || E.foyer !== 'recess') return []; const r = arFoyer(E), hz = E.n[1] !== 0; return [hz ? { x1: r.x, y1: E.at[1], x2: r.x + r.w, y2: E.at[1] } : { x1: E.at[0], y1: r.y, x2: E.at[0], y2: r.y + r.h }]; };
 function arGlazing(plan, cfg, doors) {
   doors = (doors || []).concat(arMouth(plan), arFoyers(plan).map(r => { const E = plan.arch.entrance, hz = E.n[1] !== 0; return hz ? { x1: r.x, y1: E.at[1], x2: r.x + r.w, y2: E.at[1] } : { x1: E.at[0], y1: r.y, x2: E.at[0], y2: r.y + r.h }; }));
+  if (plan.floorKind === 'terrace') return [];                // a parapet, not a facade
   const edges = arEdges(plan.pts), out = [];
   const seg = (e, s, t, extra) => ({ x1: e.a[0] + e.ux * s, y1: e.a[1] + e.uy * s, x2: e.a[0] + e.ux * t, y2: e.a[1] + e.uy * t, edge: e.i, ...extra });
   if (cfg.windows && cfg.windows.length) {
@@ -535,7 +544,7 @@ function arZoneDoorSpec(z, P, MX) {
   let w = zp.door || 0.9, leaves = zp.leaves || 1;
   if (!zp.leaves && (z.placedN || z.seats || 0) >= 12 && ['Z-06', 'Z-07', 'Z-12'].includes(z.zid)) { w = Math.max(w, 1.5); leaves = 2; }
   w = Math.max(w, P.doorMin);
-  let swing = P.outswingAssembly && (z.placedN || 0) >= P.twoDoorSeats ? 'out' : 'in';
+  let swing = (P.outswingAssembly && (z.placedN || 0) >= P.twoDoorSeats) || (z.tpl === 'phone' && z.zid === 'Z-02') ? 'out' : 'in';   // a phone booth is too small for a door to open into it
   // optional door columns of an imported requirements matrix
   const o = MX && MX.zones && MX.zones[z.zid] && MX.zones[z.zid].door, T = o && DOOR_TYPES[o.type], ov = {};
   if (o) {
@@ -586,6 +595,7 @@ function arCoreDoors(plan, ctx, P, doors) {
 }
 /* Doors of the resolved entrance: the entrance itself, plus the inner door line of a vestibule */
 function arEntryDoors(plan, P) {
+  if (plan.floorKind === 'terrace') return [];               // people come up the stairs and lifts
   const E = plan.arch && plan.arch.entrance; if (!E) { const d = arEntryDoor(plan, P); return d ? [d] : []; }
   const hz = E.n[1] !== 0, on = hz ? E.n[1] : E.n[0], obst = (plan.cols || []).map(colRect).concat(plan.cores || []), edges = arEdges(plan.pts);
   const mk = (u, depth, o) => {
@@ -690,6 +700,8 @@ function arEntDims(spec, P) {
   return { style: key, st, width: arR2(width), depth: arR2(depth), leaves: st.leaves === 2 ? 2 : 1,
     swing: st.swing === 'slide' ? 'slide' : spec.swing === 'inward' ? 'in' : spec.swing === 'outward' ? 'out' : st.swing, hinge: spec.hinge || 'left', angle: spec.angle || 90 };
 }
+/* A ground floor gets the grand entrance unless the option needs its separate service door; a style picked by the user always wins */
+const arStyleOf = (V, kind) => kind === 'ground' && !(ENTRANCE_STYLES[V.style] || {}).service ? 'grand_commercial' : V.style;
 /* Position along a side: u is measured on the axis of the wall; the outermost straight wall facing that side wins. */
 function arFacadeAt(edges, side, u, half) {
   const v = side === 'N' || side === 'S'; let best = null;
@@ -770,7 +782,7 @@ function archSolveEntrance(S, pts, cores, cols, V, C) {
     if (self) break;
   }
   if (!hit) hit = { at: frontAt, n: AR_SIDE_N[F], side: F };
-  const dims = arEntDims({ style: V.style, ...ov }, P), E = { variant: V.name, anchor: V.anchor || 'front', side: hit.side, at: hit.at, n: hit.n };
+  const dims = arEntDims({ style: arStyleOf(V, S.floorKind), ...ov }, P), E = { variant: V.name, anchor: V.anchor || 'front', side: hit.side, at: hit.at, n: hit.n };
   if (ov.side || ov.offset != null) {                        // placed by hand: there, or beside a column that is in the way
     const side = ov.side || hit.side, u = lo(side) + (ov.offset != null ? ov.offset : len(side) / 2), f = arFacadeNear(edges, side, u, dims, pts, cores.concat(colR));
     if (f) { Object.assign(E, { side, at: f.at, n: f.n, fixed: true }); }
@@ -865,7 +877,7 @@ function archRoomRow(b, c0, rem, rooms, RD, C, pts, corridors, seg, openRows) {
     if (b.D >= RD + C + 2.4) { dr = RD; dc = C; } else if (b.D >= 2.4 + C) { dr = b.D - C; dc = C; } else dr = b.D;
   }
   let used = 0; const out = [];
-  for (let i = 0; i < rooms.length; i++) { const cw = Math.max(2.4, rooms[i].area / dr); if (used + cw > rem + 1e-6) break; out.push({ i, rect: sub(seg(b, c0 + used, cw), at, 0, dr) }); used += cw; }
+  for (let i = 0; i < rooms.length; i++) { const cw = rooms[i].tpl ? roomRowWidth(rooms[i], dr) : Math.max(2.4, rooms[i].area / dr); if (used + cw > rem + 1e-6) break; out.push({ i, rect: sub(seg(b, c0 + used, cw), at, 0, dr) }); used += cw; }
   if (!out.length) return null;
   const run = seg(b, c0, used), restD = b.D - dr - dc;
   return { used, rooms: out, corridor: dc ? Object.assign(sub(run, at, dr, dc), { role: 'band' }) : null, spare: restD > 0.3 ? sub(run, at, dr + dc, restD) : null };
@@ -1273,7 +1285,7 @@ function arGrid(plan, doors) {
       const fl = offA && !offB ? kb : offB && !offA ? ka : (d.kind === 'entry' || d.kind === 'service' || d.kind === 'balcony') ? ((d.out || d.n) > 0 ? ka : kb) : -1;
       if (fl < 0) continue;
       if (d.kind === 'entry') { side.entry.push(fl); side.exit.push(fl); }
-      else if (d.kind === 'exit' || d.kind === 'service') side.exit.push(fl);
+      else if (d.kind === 'exit' || d.kind === 'service') { side.exit.push(fl); if (plan.floorKind === 'terrace') side.entry.push(fl); }
       else if (d.kind === 'opening' && d.coreType === 'lobby') side.lobby.push(fl);
       else if (d.kind === 'balcony') (side.balcony[d.bal] = side.balcony[d.bal] || []).push(fl);
       else if (d.kind === 'interior' && d.core != null) (side.balcony['core' + d.core] = side.balcony['core' + d.core] || []).push(fl);
@@ -1339,16 +1351,17 @@ function arPlaceAll(plan, P, opt) {
   A.envelope = { balconies: env.list, invalidBalconies: env.bad };
   const doors = [];
   const prev = opt.keepZoneDoors ? (A.doors || []).filter(d => !d.missing) : [], mine = prev.filter(d => d.userSet);
-  arEntryDoors(plan, P).forEach(d => doors.push(d));
+  const rated = (d, x) => { if (d && !d.missing && x && typeof x.fireRating === 'number') d.fireRating = x.fireRating; if (d && !d.missing && x && typeof x.access === 'boolean') d.access = x.access; return d; };   // a fire rating or access control set by hand outlives the rebuild
+  arEntryDoors(plan, P).forEach(d => doors.push(rated(d, prev.find(x => x.id === d.id && x.kind === d.kind))));
   arCoreDoors(plan, ctx, P, doors).forEach(d => {              // a stair / WC door moved by hand stays where it was put
     const u = mine.find(x => x.id === d.id && x.core === d.core), r = u && plan.cores[u.core];
-    doors.push(u && r && arSides(r).some(s => s.axis === u.axis && Math.abs(s.c - u.c) < 0.03 && u.a >= s.a0 - 0.02 && u.a + u.w <= s.a0 + s.len + 0.02) ? arDoorGeom(u) : d);
+    doors.push(u && r && arSides(r).some(s => s.axis === u.axis && Math.abs(s.c - u.c) < 0.03 && u.a >= s.a0 - 0.02 && u.a + u.w <= s.a0 + s.len + 0.02) ? arDoorGeom(u) : rated(d, prev.find(x => x.id === d.id && x.core === d.core)));
   });
   if (A.entrance && A.entrance.service) {
     const o = prev.find(d => d.kind === 'service'), ok = o && [o.a + 0.05, o.a + o.w / 2, o.a + o.w - 0.05].every(u => { const v = o.c - o.out * 0.2, k = o.axis === 'h' ? arClassify(ctx, u, v) : arClassify(ctx, v, u); return k.pri > 0.5; });
-    const d = ok ? o : arServiceDoor(plan, ctx, A.entrance, P); if (d) doors.push(d);
+    const d = ok ? o : rated(arServiceDoor(plan, ctx, A.entrance, P), o); if (d) doors.push(d);
   }
-  env.list.forEach(b => { const u = mine.find(x => x.bal === b.id), d = u && u.a >= (u.axis === 'h' ? b.rect.x : b.rect.y) - 0.02 && u.a + u.w <= (u.axis === 'h' ? b.rect.x + b.rect.w : b.rect.y + b.rect.h) + 0.02 ? arDoorGeom(u) : arBalconyDoor(plan, ctx, b, P); if (d) { doors.push(d); b.doorId = d.id; } else b.doorId = null; });
+  env.list.forEach(b => { const u = mine.find(x => x.bal === b.id), d = u && u.a >= (u.axis === 'h' ? b.rect.x : b.rect.y) - 0.02 && u.a + u.w <= (u.axis === 'h' ? b.rect.x + b.rect.w : b.rect.y + b.rect.h) + 0.02 ? arDoorGeom(u) : rated(arBalconyDoor(plan, ctx, b, P), prev.find(x => x.bal === b.id)); if (d) { doors.push(d); b.doorId = d.id; } else b.doorId = null; });
   const old = opt.keepZoneDoors ? (A.doors || []).filter(d => d.zu && d.kind !== 'balcony') : [];
   const zByUid = new Map(plan.zones.map(z => [z.uid, z]));
   old.forEach(d => {
@@ -1402,9 +1415,13 @@ function archPostProcess(tmp, S) {
   if (doRepair) rep = arRepair(plan, plan.arch.doors);
   const added = arFixAccess(plan, P, 4);
   if (doRepair && added) { const r2 = arRepair(plan, plan.arch.doors); rep.shifted += r2.shifted; rep.dropped += r2.dropped; }
+  if (plan.floorKind && !doRepair) arRepair(plan, plan.arch.doors, plan.zones.filter(z => z.fill));
+  if (plan.floorKind) floorDress(plan, arKeepouts(plan.arch.doors));   // ground / terrace: arrival hall, landscape and roof equipment
   if (doRepair) { const cut = arOpenPaths(plan); if (cut) { rep.dropped += cut; rep.paths = cut; } }
   plan.arch.repair = { shifted: rep.shifted, dropped: rep.dropped, accessDoors: added, applied: doRepair, ...(rep.paths ? { openedPaths: rep.paths } : {}) };
-  arFinish(plan);
+  if (plan.floorKind) { floorBackfill(plan, arKeepouts(plan.arch.doors)); plan.arch._solve = true; }
+  arFinish(plan); if (plan.floorKind === 'ground') for (let k = 0; k < 3 && floorFarCourts(plan); k++) arFinish(plan);
+  delete plan.arch._solve;
   return plan.arch;
 }
 function arFinish(plan) {
@@ -1480,6 +1497,8 @@ function archValidate(plan) {
     for (let j = i + 1; j < real.length; j++) { const b = real[j], X = arInter(arGrow(a.rect, -0.05), b.rect); if (X) E('zone_overlap', `${lab(a)} and ${lab(b)} overlap by ${arR2(X.w)} × ${arR2(X.h)} m.`, a.uid + '/' + b.uid, arCenter2(X)); }
     (plan.corridors || []).forEach((k, ki) => { const X = arInter(arGrow(a.rect, -0.05), k); if (X) E('corridor_blocked', `${lab(a)} intrudes ${arR2(Math.min(X.w, X.h))} m into corridor ${ki + 1}.`, a.uid + '/c' + ki, arCenter2(X)); });
   }
+  // ground and terrace: no blank rooms. Hard while solving; after a manual edit it is only pointed out
+  if (plan.floorKind) { const blank = emptyRooms(plan); plan.emptyRoomCount = blank.length; blank.forEach(z => (A._solve ? E : W)('empty_room', `${lab(z)} has no use assigned.`, z.uid, arCenter2(z.rect))); }
   // corridors: clear width after columns
   (plan.corridors || []).forEach((k, ki) => {
     k.clear = arR2(arGaps(k, cols).clear);
@@ -1558,7 +1577,7 @@ function archValidate(plan) {
   });
   // reachability and egress on the walkability grid
   const G = arGrid(plan, A.doors || []), seeds = G.side.entry.concat(G.side.lobby), reach = arBFS(G, seeds), dj = arDijkstra(G, G.side.exit);
-  if (!seeds.length) E('no_entry', 'No walkable cell inside the main entrance — the entrance is blocked.', 'entry', plan.ent);
+  if (!seeds.length) E('no_entry', plan.floorKind === 'terrace' ? 'No stair or lift lobby opens onto the terrace.' : 'No walkable cell inside the main entrance — the entrance is blocked.', 'entry', plan.ent);
   const exits = doors.filter(d => d.kind === 'exit' || d.kind === 'service').length + (ent ? 1 : 0);
   if (!G.side.exit.length) E('no_exit', 'The floor has no usable exit (no stair door and no clear main entrance).', 'exit');
   else if (exits < P.minExits) E('exits_insufficient', `${exits} exit${exits > 1 ? 's' : ''} found; the ${CODE_PRESETS[cfg.code || 'lenient'].label} preset asks for ${P.minExits}.`, 'exit');
@@ -1574,7 +1593,7 @@ function archValidate(plan) {
     if (r < n * 0.5 && !z.enclosed && z.zid !== 'Z-01') W('partly_unreachable', `Part of ${lab(z)} is cut off by furniture.`, z.uid, arCenter2(z.rect));
     if (noEg && r === noEg) E('no_egress_path', `${lab(z)} has no path to an exit.`, z.uid, arCenter2(z.rect));
     if (mx > worst.d) worst = { d: mx, z, k: mk };
-    if (tMax && mx > tMax + 1e-6) E('travel_distance', `Travel distance from ${lab(z)} to the nearest exit is ${arR2(mx)} m; the limit is ${arR2(tMax)} m.`, z.uid, arCenter2(z.rect));
+    if (tMax && mx > tMax + 1e-6) (z.role === 'landscape' ? W : E)('travel_distance', `Travel distance from ${lab(z)} to the nearest exit is ${arR2(mx)} m; the limit is ${arR2(tMax)} m.`, z.uid, arCenter2(z.rect));
     else if (P.travelWarn && mx > P.travelWarn) W('travel_distance', `Travel distance from ${lab(z)} to the nearest exit is ${arR2(mx)} m (over ${P.travelWarn} m).`, z.uid, arCenter2(z.rect));
   });
   (A.envelope.balconies || []).forEach(b => {
@@ -1839,7 +1858,7 @@ function arCorridorWiden(plan, i, width) {
   best.cuts.forEach(([z, r]) => {
     if (!r) { plan.zones.splice(plan.zones.indexOf(z), 1); return; }
     z.rect = r; z.edited = true;
-    if (z.zid !== 'SPARE' && z.zid !== 'CUSTOM') { if (z.zid === 'Z-01') z.n = z.placedN || z.n; delete z.hz; furnish(z, plan.P, plan.cols); touched.push(z); }
+    if (z.zid !== 'SPARE' && z.zid !== 'CUSTOM') { if (z.zid === 'Z-01') z.n = z.placedN || z.n; delete z.hz; furnish(z, plan.P, plan.cols, plan.corridors); touched.push(z); }
   });
   return touched;
 }
@@ -1874,7 +1893,7 @@ const AR_PATCH = {
     if (!need.length) return { note: 'Already reached by a corridor or from two sides.', aisles: 0 };
     const made = archEnsureAccess(plan, Math.max(P.corrMin, 1.2), need); if (!made.length) throw new Error(`No open space beside ${need[0].label} to run an aisle through.`);
     const cut = [...new Set(made.flatMap(m => m.cut))].filter(q => plan.zones.includes(q));
-    cut.forEach(q => { q.edited = true; if (q.zid !== 'SPARE' && q.zid !== 'CUSTOM') { if (q.zid === 'Z-01') q.n = q.placedN || q.n; delete q.hz; furnish(q, plan.P, plan.cols); } });
+    cut.forEach(q => { q.edited = true; if (q.zid !== 'SPARE' && q.zid !== 'CUSTOM') { if (q.zid === 'Z-01') q.n = q.placedN || q.n; delete q.hz; furnish(q, plan.P, plan.cols, plan.corridors); } });
     const ctx2 = arCtx(plan); if (op.zone != null && !archApproach(ctx2, z).ok) throw new Error(`An aisle beside ${z.label} would still leave it one-sided.`);
     return { aisles: made.length, rooms: made.map(m => m.zone.label), zones: cut };
   },
@@ -1890,7 +1909,7 @@ const AR_ENTRANCE_OPS = new Set(['set_entrance_style', 'move_entrance', 'reset_e
 /* Hand-edited plan: put the new entrance into the plan as it stands instead of re-packing it. Corridors and rooms stay. */
 function archEntranceInPlace(plan, S, spec) {
   const A = plan.arch, cfg = archCfg(S), P = archPresetOf(cfg), o = spec || cfg.entrance, V = LAYOUT_VARIANTS[cfg.variant] || {}, old = A.entrance || { at: plan.ent, n: AR_SIDE_N[(S.floor.ent || {}).side] || [0, 1] };
-  const dims = arEntDims({ style: V.style, ...o }, P), E = Object.assign({}, old, { variant: cfg.variant, anchor: V.anchor || 'front', fixed: true, style: dims.style, width: dims.width, depth: dims.depth, leaves: dims.leaves, swing: dims.swing, hinge: dims.hinge, angle: dims.angle, locked: !!o.locked, foyer: dims.st.foyer || null, service: dims.st.service || null });
+  const dims = arEntDims({ style: arStyleOf(V, plan.floorKind), ...o }, P), E = Object.assign({}, old, { variant: cfg.variant, anchor: V.anchor || 'front', fixed: true, style: dims.style, width: dims.width, depth: dims.depth, leaves: dims.leaves, swing: dims.swing, hinge: dims.hinge, angle: dims.angle, locked: !!o.locked, foyer: dims.st.foyer || null, service: dims.st.service || null });
   if (o.side || o.offset != null) {
     let side = o.side || arSideOf(old.n), off = o.offset, b = bbox(plan.pts), turns = Math.round((((plan.rot || 0) % 360) + 360) % 360 / 90), w = turns % 2 ? b.h : b.w, h = turns % 2 ? b.w : b.h;
     if (!o.side) side = archUnrotate(side, null, plan).side;
@@ -1915,6 +1934,7 @@ function archEntranceMark(plan, r) {
 /* opt.flag: keep the change and report what it blocks (the inspector); otherwise anything that adds a hard error is refused (the assistant). */
 function archEntrancePatch(plan, S, op, opt) {
   opt = opt || {}; const cur = S.arch || {}, v = LAYOUT_VARIANTS[cur.variant] ? cur.variant : 'balanced', bad = m => ({ ok: false, op: op.op, errors: [m] });
+  if (plan.floorKind === 'terrace') return bad('A terrace has no entrance or layout options; it is reached by the stairs and lifts.');
   const had = new Set((plan.arch ? plan.arch.diag.errors : []).map(e => e.code));   // kinds of problem the plan already has are not blamed on the change
   if (op.op === 'select_variant_1_to_10') {
     const i = Math.round(+op.variant), name = OPTION_VARIANTS[i - 1] || (OPTION_VARIANTS.includes(op.variant) ? op.variant : null);
@@ -1942,7 +1962,7 @@ function archEntrancePatch(plan, S, op, opt) {
     ['width', 'depth', 'angle'].forEach(k => { if (n(k) !== undefined) q[k] = n(k); }); ['swing', 'hinge', 'locked'].forEach(k => { if (op[k] != null) q[k] = op[k]; });
     spec = archEntranceSpec({ ...old, ...q });
     // a width the style cannot take is refused rather than silently changed
-    const st = ENTRANCE_STYLES[spec.style || (LAYOUT_VARIANTS[v] || {}).style] || ENTRANCE_STYLES.double_leaf; if (n('width') !== undefined && (n('width') < st.min - 1e-6 || n('width') > st.max + 1e-6)) return bad(`${st.label} can be ${st.min} to ${st.max} m wide.`);
+    const st = ENTRANCE_STYLES[spec.style || arStyleOf(LAYOUT_VARIANTS[v] || {}, plan.floorKind)] || ENTRANCE_STYLES.double_leaf; if (n('width') !== undefined && (n('width') < st.min - 1e-6 || n('width') > st.max + 1e-6)) return bad(`${st.label} can be ${st.min} to ${st.max} m wide.`);
   }
   const ents = { ...(cur.entrances || {}) }; if (Object.keys(spec).length) ents[v] = spec; else delete ents[v];
   const next = { ...cur, entrances: ents }; if (!Object.keys(ents).length) delete next.entrances;

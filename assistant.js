@@ -15,6 +15,7 @@ function aiState() {
   const plan = aiEnsurePlan(), o = plan.bb, fo = bbox(floorPts(S)), st = areaStats(S);
   return {
     current_step: ['', 'Floor plate', 'Workspace profile', 'Areas', 'Program', 'Layout'][S.step],
+    building: { open_floor: activeFloor(S).id, floors: floorList(S).map((f, i, l) => ({ id: f.id, name: f.name, kind: f.kind, level: i - Math.max(0, l.findIndex(x => x.kind === 'ground')) })) },
     display_units: S.unit === 'ft' ? 'feet' : 'metres',
     floor: { width_m: r2(fo.w), depth_m: r2(fo.h), gross_m2: Math.round(st.gross), usable_m2: Math.round(st.usable) },
     layout: {
@@ -41,7 +42,7 @@ function aiArchState(plan) {
   const o = plan.bb, zl = new Map(plan.zones.map(z => [z.uid, z.label])), dir = e => Math.abs(e.ny) > Math.abs(e.nx) ? (e.ny < 0 ? 'N' : 'S') : (e.nx < 0 ? 'W' : 'E');
   return {
     layout_variant: A.cfg.variant, layout_number: OPTION_VARIANTS.indexOf(A.cfg.variant) + 1 || undefined, layout_options: OPTION_VARIANTS.map((v, i) => `${i + 1} ${v}: ${LAYOUT_VARIANTS[v].label}`), code_preset: A.cfg.code, variants_available: Object.keys(LAYOUT_VARIANTS), presets_available: Object.keys(CODE_PRESETS),
-    entrance: A.entrance ? { style: A.entrance.style, ...archEntrancePos(plan), width: A.entrance.width, threshold_depth: A.entrance.depth, swing: A.entrance.swing, locked: A.entrance.locked, styles_available: Object.keys(ENTRANCE_STYLES) } : null,
+    entrance: A.entrance ? { style: A.entrance.style, ...archEntrancePos(plan), width: A.entrance.width, threshold_depth: A.entrance.depth, swing: A.entrance.swing, locked: A.entrance.locked, styles_available: Object.keys(entranceStylesFor(plan.floorKind)) } : null,
     checks: { errors: A.diag.errors.slice(0, 15).map(e => e.msg), error_count: A.diag.counts.errors, warning_count: A.diag.counts.warnings, sample_warnings: A.diag.warnings.slice(0, 6).map(e => e.msg) },
     corridors: plan.corridors.map((k, i) => ({ id: i, x: r2(k.x - o.x), y: r2(k.y - o.y), width: r2(k.w), depth: r2(k.h), clear_width: k.clear ?? r2(Math.min(k.w, k.h)) })),
     doors: (A.doors || []).filter(d => !d.missing).slice(0, 160).map(d => ({ id: d.id, kind: d.kind, room: d.zu ? zl.get(d.zu) : undefined, width: r2(d.w), swing: d.swing, wallEdge: d.wallEdge, positionOffset: d.positionOffset, hingeSide: d.hingeSide, swingDirection: d.swingDirection, swingAngle: d.swingAngle, openingType: d.openingType, isLocked: d.isLocked || undefined, x: r2((d.x1 + d.x2) / 2 - o.x), y: r2((d.y1 + d.y2) / 2 - o.y) })),
@@ -68,6 +69,7 @@ Rules:
 - Doors: flip_door_swing and cycle_door_hinge turn a door; set_door sets its wall, offset, width, hinge, swing, angle or type. Hinge left/right is as seen from outside the room. Furniture in the way is moved when there is space. A locked door has to be unlocked first.
 - Entrance: set_entrance_style and move_entrance change the main entrance of the layout in use. Walls are N (top), S (bottom), W (left), E (right) of the drawing; offset is metres from the left or top end of that wall to the door centre. This solves the layout again unless the user has manual edits, which are kept. select_variant_1_to_10 picks a layout option by number. ensure_hall_access opens a second way into a hall or a boxed-in room.
 - set_layout_options switches the layout variant (${OPTION_VARIANTS.join(', ')}, legacy) or the code preset (lenient, nbc-business, nbc-residential, off); that rebuilds the layout and resets manual edits — say so. compare_layout_variants reports metrics for each variant without changing anything.
+- Floors: "building" lists them from the lowest up. Everything else in the state describes the open floor, and edits apply to it; use apply_patch select_floor first to work on another one, then get_state. The outline, columns and the stairs, lifts and washrooms are shared by all floors.
 
 Current state (JSON):
 ${JSON.stringify(aiState())}`;
@@ -227,12 +229,18 @@ const AI_TOOLS = [
   },
   {
     name: 'apply_patch',
-    description: 'Apply validated architectural edits, in order. Ops: {op:"widen_corridor", corridor:id, width:m} · {op:"flip_door", door:id, mode:"swing"|"hinge"} · {op:"shift_zone", zone:area id, dx:m, dy:m} · {op:"add_balcony", edge:outline edge, from:m, len:m, depth:m, kind:"balcony"|"terrace", rail:"railing"|"parapet"} · {op:"remove_balcony", id} · {op:"set_door", door:id, wallEdge?:"N"|"E"|"S"|"W", positionOffset?:m, width?:m, hingeSide?:"left"|"right", swingDirection?:"inward"|"outward", swingAngle?:deg, openingType?:"single_swing"|"double_swing"|"sliding"|"pocket"|"fire_exit"|"cased_opening", isLocked?:bool} · {op:"flip_door_swing", door:id} · {op:"cycle_door_hinge", door:id} · {op:"ensure_hall_access", zone?:area id} · {op:"set_entrance_style", style?, width?:m, depth?:m, swing?:"inward"|"outward", hinge?, locked?:bool} · {op:"move_entrance", side?:"N"|"E"|"S"|"W", offset?:m} · {op:"reset_entrance"} · {op:"select_variant_1_to_10", variant:1-10}. The engine checks each op; if any breaks a hard rule the whole batch is undone and the reasons are returned. Send balcony ops, entrance/variant ops and layout ops in separate calls.',
+    description: 'Apply validated architectural edits, in order. Ops: {op:"widen_corridor", corridor:id, width:m} · {op:"flip_door", door:id, mode:"swing"|"hinge"} · {op:"shift_zone", zone:area id, dx:m, dy:m} · {op:"add_balcony", edge:outline edge, from:m, len:m, depth:m, kind:"balcony"|"terrace", rail:"railing"|"parapet"} · {op:"remove_balcony", id} · {op:"set_door", door:id, wallEdge?:"N"|"E"|"S"|"W", positionOffset?:m, width?:m, hingeSide?:"left"|"right", swingDirection?:"inward"|"outward", swingAngle?:deg, openingType?:"single_swing"|"double_swing"|"sliding"|"pocket"|"fire_exit"|"cased_opening", isLocked?:bool} · {op:"flip_door_swing", door:id} · {op:"cycle_door_hinge", door:id} · {op:"ensure_hall_access", zone?:area id} · {op:"set_entrance_style", style?, width?:m, depth?:m, swing?:"inward"|"outward", hinge?, locked?:bool} · {op:"move_entrance", side?:"N"|"E"|"S"|"W", offset?:m} · {op:"reset_entrance"} · {op:"select_variant_1_to_10", variant:1-10} · {op:"add_floor", kind?:"office"|"ground"|"terrace", name?, after?:floor id} · {op:"remove_floor", id} · {op:"duplicate_floor", id, name?} · {op:"move_floor", id, direction?:"up"|"down", to?:position from 0 at the bottom} · {op:"rename_floor", id, name} · {op:"select_floor", id}. The engine checks each op; if any breaks a hard rule the whole batch is undone and the reasons are returned. Send balcony ops, entrance/variant ops, floor ops and layout ops in separate calls.',
     inputSchema: { type: 'object', properties: { ops: { type: 'array', items: { type: 'object' } } }, required: ['ops'] },
     execute: inp => {
       const ops = Array.isArray(inp.ops) ? inp.ops.filter(o => o && typeof o === 'object') : [];
       if (!ops.length) throw new Error('ops must be a non-empty list');
       if (typeof archApplyPatch !== 'function') throw new Error('The architectural engine is not loaded.');
+      const fl = ops.filter(o => FLOOR_OPS.has(o.op));
+      if (fl.length) {
+        if (fl.length !== ops.length) throw new Error('Send floor ops and other ops in separate calls.');
+        let res; try { res = floorRun(ops); } catch (e) { throw new Error('Rejected: ' + e.message); }
+        return { applied: ops.map(o => o.op), result: res[res.length - 1], open_floor: activeFloor(S).id };
+      }
       const bal = ops.filter(o => /balcony/.test(o.op || ''));
       if (bal.length && bal.length !== ops.length) throw new Error('Send balcony ops and layout ops in separate calls.');
       const ent = ops.filter(o => AR_ENTRANCE_OPS.has(o.op));
@@ -283,10 +291,11 @@ const AI_TOOLS = [
   },
   {
     name: 'undo',
-    description: 'Undo the last change. scope "layout" undoes Step 5 edits, "floor" undoes floor-plate (exclusion/column) edits.',
-    inputSchema: { type: 'object', properties: { scope: { type: 'string', enum: ['layout', 'floor'] }, steps: { type: 'integer' } }, required: ['scope'] },
+    description: 'Undo the last change. scope "layout" undoes Step 5 edits, "floor" undoes floor-plate (exclusion/column) edits, "building" undoes changes to the list of floors.',
+    inputSchema: { type: 'object', properties: { scope: { type: 'string', enum: ['layout', 'floor', 'building'] }, steps: { type: 'integer' } }, required: ['scope'] },
     execute: inp => {
       const n = clamp(Math.round(Number(inp.steps) || 1), 1, 10);
+      if (inp.scope === 'building') { let k = 0; while (k < n && floorUndo()) k++; if (!k) throw new Error('Nothing to undo in the list of floors.'); return { undone: k }; }
       for (let k = 0; k < n; k++) inp.scope === 'floor' ? fUndo() : edUndo();
       aiShow(inp.scope === 'floor' ? 'floor' : 'layout'); return { undone: n };
     }

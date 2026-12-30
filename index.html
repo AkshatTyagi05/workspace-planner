@@ -51,6 +51,12 @@ nav.steps button{border:none;background:none;padding:8px 14px;border-radius:999p
 nav.steps button b{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:50%;background:var(--soft);font-size:12px}
 nav.steps button.active{background:var(--accent-soft);color:var(--accent);font-weight:600}
 nav.steps button.active b{background:var(--accent);color:#fff}
+.floor-bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 20px;background:var(--panel);border-bottom:1px solid var(--line)}
+.floor-tabs{display:flex;flex-wrap:wrap;gap:4px;margin-right:8px}
+.floor-name,.floor-opts label{font-size:12.5px;color:var(--muted);display:inline-flex;gap:5px;align-items:center}
+.floor-name input{width:120px}.floor-opts{display:inline-flex;flex-wrap:wrap;gap:10px;align-items:center}.floor-opts input[type=number]{width:62px}
+.floor-name input,.floor-opts input[type=number],.floor-opts select{padding:3px 6px;border:1px solid var(--line);border-radius:6px;background:#fff}
+.floor-check{flex-basis:100%;font-size:12.5px;color:var(--muted)}.floor-check:empty{display:none}.floor-check .bad{color:var(--bad)}
 main{padding:20px;max-width:1500px;margin:0 auto}
 section.step{display:none}
 section.step.active{display:block}
@@ -230,6 +236,20 @@ table.stmt tr.tot td{font-weight:700;border-top:1px solid var(--line)}
   <button data-s="4"><b>4</b>Program &amp; fit</button>
   <button data-s="5"><b>5</b>Layout &amp; export</button>
 </nav>
+<div class="floor-bar" id="floorBar" role="toolbar" aria-label="Floors">
+  <span class="tb-label">Floors</span>
+  <div class="floor-tabs" id="floorTabs"></div>
+  <select id="floorKind" class="btn sm tb-select" aria-label="Kind of floor to add"><option value="office">Office floor</option><option value="ground">Ground floor</option><option value="terrace">Terrace</option></select>
+  <button class="btn sm primary" id="floorAdd">+ Add floor</button>
+  <button class="btn sm" id="floorDup" title="Copy the open floor, with its areas and manual edits">Duplicate</button>
+  <button class="btn sm" id="floorDown" title="Move the open floor one level down">Move down</button>
+  <button class="btn sm" id="floorUp" title="Move the open floor one level up">Move up</button>
+  <button class="btn sm tb-danger" id="floorDel" title="Remove the open floor">× Remove</button>
+  <button class="btn sm" id="floorUndo" title="Undo the last change to the list of floors">Undo</button>
+  <label class="floor-name">Name <input id="floorName" maxlength="60"></label>
+  <span class="floor-opts" id="floorOpts"></span>
+  <div class="floor-check" id="floorCheck"></div>
+</div>
 
 <main>
 <!-- STEP 1 -->
@@ -280,7 +300,7 @@ table.stmt tr.tot td{font-weight:700;border-top:1px solid var(--line)}
       </div>
 
       <div data-panel="coords">
-        <label class="f">Outline vertices (x, y) in <span class="uL2"></span>, one per line
+        <label class="f">Outline vertices (x, y) in <span class="uL2"></span>, one per line. A third value curves the side after that point outwards by that distance (negative: inwards)
           <textarea id="ptsText" rows="8"></textarea></label>
         <label class="f">Exclusions (x, y, w, d, type) one per line — type: <span id="exclTypeList"></span>
           <textarea id="coresText" rows="4"></textarea></label>
@@ -383,9 +403,11 @@ table.stmt tr.tot td{font-weight:700;border-top:1px solid var(--line)}
       <div class="row">
         <label class="f">Target area / person (<span class="uA"></span>)<input type="number" step="0.1" id="density"></label>
         <label class="f">Workstation size<select id="deskSize">
-          <option value="1.2x0.6">1200 × 600 mm</option><option value="1.35x0.6">1350 × 600 mm</option><option value="1.4x0.7">1400 × 700 mm</option>
+          <option value="1.2x0.7">1200 × 700 mm</option><option value="1.2x0.6">1200 × 600 mm</option><option value="1.35x0.6">1350 × 600 mm</option><option value="1.4x0.7">1400 × 700 mm</option>
           <option value="1.5x0.75">1500 × 750 mm</option><option value="1.6x0.8">1600 × 800 mm</option></select></label>
       </div>
+      <label class="opt-chk"><input type="checkbox" id="denseDesks"> Dense desk runs (longer benches, 1.2 m clear route checked to every desk)</label>
+      <label class="opt-chk"><input type="checkbox" id="roomTemplates"> Room templates (mixed room sizes, grouped rooms, no leftover strips)</label>
       <div class="row">
         <label class="f">Circulation %<input type="number" id="circ" min="10" max="50"></label>
         <label class="f">Main aisle (m)<input type="number" step="0.1" id="aisle" min="1.2" max="3"></label>
@@ -496,6 +518,22 @@ table.stmt tr.tot td{font-weight:700;border-top:1px solid var(--line)}
           <button class="btn" id="expSvg">SVG drawing<small>Vector image</small></button>
         </div>
       </div>
+      <div class="card" id="sheetCard" style="margin-top:16px">
+        <h3>Drawing sheets</h3>
+        <p class="hint">Furniture, dimension, door, floor, ceiling and wall finish sheets of the layout as it stands now. Finishes, ceilings and services are provisional.</p>
+        <div class="props">
+          <label>Sheet<select id="shSheet"></select></label>
+          <label>Paper<select id="shPaper"><option value="A1">A1</option><option value="A3">A3</option></select></label>
+        </div>
+        <div class="export">
+          <button class="btn" id="shPdf">PDF<small>This sheet</small></button>
+          <button class="btn" id="shAll">PDF set<small>All sheets, all office floors</small></button>
+          <button class="btn" id="shDxf">DXF (CAD)<small>This sheet, with blocks</small></button>
+          <button class="btn" id="shSvg">SVG<small>This sheet</small></button>
+        </div>
+        <details class="ent-box" id="shPrevBox"><summary>Preview</summary><div id="shPreview"></div></details>
+        <details class="ent-box" id="anWrap"><summary>Levels, ramps and site notes</summary><div id="anBox"></div></details>
+      </div>
       <div class="card" id="optCard" style="margin-top:16px">
         <h3>Layout options</h3>
         <p class="hint">Ten layouts from the same inputs, each with its own entrance, stairs, lifts and washrooms, corridors and rooms. Click one to use it.</p>
@@ -521,9 +559,12 @@ table.stmt tr.tot td{font-weight:700;border-top:1px solid var(--line)}
 </main>
 
 <script src="data.js"></script>
+<script src="planning/deskfield.js"></script>
+<script src="planning/rooms.js"></script>
 <script src="engine.js"></script>
 <script src="arch.js"></script>
 <script src="export.js"></script>
+<script src="floors.js"></script>
 <button class="ai-fab" id="aiFab" title="Ask the AI assistant to change the plan">Ask AI</button>
 <aside class="ai-panel" id="aiPanel" hidden aria-label="AI layout assistant">
   <div class="ai-head"><div><b>Layout assistant</b><small>Change areas, exclusions and columns by typing</small></div><button class="btn sm" id="aiClose" aria-label="Close assistant">Close</button></div>
@@ -566,7 +607,23 @@ table.stmt tr.tot td{font-weight:700;border-top:1px solid var(--line)}
     </div>
   </div>
 </div>
+<script src="detail/standards.js"></script>
+<script src="detail/geom.js"></script>
+<script src="detail/symbols.js"></script>
+<script src="detail/equipment.js"></script>
+<script src="detail/walls.js"></script>
+<script src="detail/curves.js"></script>
+<script src="detail/cores.js"></script>
+<script src="detail/fittings.js"></script>
+<script src="detail/annotate.js"></script>
+<script src="detail/dimensions.js"></script>
+<script src="detail/finishes.js"></script>
+<script src="detail/sheets.js"></script>
+<script src="detail/output.js"></script>
+<script src="detail/pdf.js"></script>
+<script src="detail/screen.js"></script>
 <script src="app.js"></script>
+<script src="detail/ui.js"></script>
 <script src="assistant.js"></script>
 <script src="import.js"></script>
 </body>

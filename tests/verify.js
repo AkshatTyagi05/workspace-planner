@@ -8,14 +8,14 @@
    ============================================================ */
 const crypto = require('crypto'), fs = require('fs'), path = require('path');
 const { load, domStub, ROOT } = require('./harness');
-const { FIX, FIX_NEW, base, clone, typicalCore } = require('./fixtures');
+const { FIX, FIX_NEW, FIX_FLOORS, base, clone, typicalCore } = require('./fixtures');
 const BASE = require('./legacy_baseline.json');
 
 let pass = 0, fail = 0, current = '';
 const ok = (cond, msg, extra) => { if (cond) pass++; else { fail++; console.log(`  ✗ [${current}] ${msg}${extra !== undefined ? ' — ' + (typeof extra === 'string' ? extra : JSON.stringify(extra)) : ''}`); } };
 const SECTIONS = [], section = (name, fn, weight) => SECTIONS.push({ name, fn, weight: weight || 1 });
 const sha = s => crypto.createHash('sha256').update(s).digest('hex');
-const ctx = load(['data.js', 'engine.js', 'arch.js', 'export.js']);
+const ctx = load(['data.js', 'engine.js', 'arch.js', 'export.js', 'floors.js']);
 const G = name => require('vm').runInContext(name, ctx);   // top-level const / let bindings
 const arPenRect = G('arPenRect'), MATRIX_RULES = G('MATRIX_RULES');
 const build = (S, arch) => { S = clone(S); if (arch) S.arch = arch; return { S, p: ctx.buildPlan(S) }; };
@@ -549,7 +549,7 @@ section('Drawing layers', () => {
 });
 
 /* The page scripts in one context with a stand-in for the page itself: assistant tools, import and undo as the app runs them */
-const page = () => { const u = load(['data.js', 'engine.js', 'arch.js', 'export.js', 'app.js', 'assistant.js', 'import.js'], { ...domStub(), scrollTo() {}, innerWidth: 1200, innerHeight: 900, addEventListener() {} }); return (code, args) => { u.__a = args; return JSON.parse(vmRun(`JSON.stringify((() => { const a = __a; ${code} })() ?? null)`, u)); }; };
+const page = () => { const u = load(['data.js', 'engine.js', 'arch.js', 'export.js', 'floors.js', 'app.js', 'assistant.js', 'import.js'], { ...domStub(), scrollTo() {}, innerWidth: 1200, innerHeight: 900, addEventListener() {} }); return (code, args) => { u.__a = args; return JSON.parse(vmRun(`JSON.stringify((() => { const a = __a; ${code} })() ?? null)`, u)); }; };
 const vmRun = (c, u) => require('vm').runInContext(c, u);
 section('Assistant patch actions', () => {
   const run = page(), T = `const t = n => AI_TOOLS.find(x => x.name === n), ap = ops => { try { return t('apply_patch').execute({ ops }); } catch (e) { return { error: e.message }; } };`;
@@ -598,6 +598,8 @@ section('PDF report with ten options', () => {
     const { jsPDF } = require('jspdf'), { applyPlugin } = require('jspdf-autotable'); if (applyPlugin) applyPlugin(jsPDF);
     let saved = null; const plans = {}; const S = FIX.small_no_core(); S.arch = { variant: 'collab' };
     const u = load(['data.js', 'engine.js', 'arch.js', 'export.js'], { jspdf: { jsPDF }, download: (n, b) => { saved = b; }, fname: e => 'x.' + e, OPT: { plans } });
+    { const f = FIX_FLOORS.three_floors(), v = load(['data.js', 'engine.js', 'arch.js', 'export.js', 'floors.js'], { jspdf: { jsPDF }, download: (n, b) => { saved = b; }, fname: e => 'x.' + e, OPT: { plans: {} } }), l = v.floorPlans(f, null); let pages = 0; const JP = v.jspdf.jsPDF; v.jspdf = { jsPDF: function (o) { const d = new JP(o), a = d.addPage; d.addPage = function () { pages++; return a.apply(d, arguments); }; return d; } };
+      v.exportPDF(l[1].plan, f); const single = pages; pages = 0; v.exportPDF(l[1].plan, f, l); ok(pages >= single + 4, 'PDF of a building adds a sheet per floor, the floor checks and a BOQ per floor', [single, pages]); }
     TEN.forEach(v => plans[v] = u.buildPlan({ ...S, arch: { variant: v } })); u.exportPDF(plans.collab, S); const one = saved.size; ok(saved.size > 20000, 'PDF builds with a foyer entrance and ten option thumbnails on two sheets', saved.size); void one;
   } catch (e) { if (e.code === 'MODULE_NOT_FOUND') console.log('  (skipped: npm i jspdf@2.5.1 jspdf-autotable@3.8.2 to enable)'); else ok(false, 'PDF builds', e.stack.split('\n').slice(0, 3).join(' ')); }
 }, 3);
@@ -613,6 +615,110 @@ section('Projects saved before this version', () => {
   ok(old.arch.doors.filter(d => !d.missing).every(d => d.wallEdge && d.openingType) && JSON.stringify(old.zones.map(z => z.furn)) === f0, 'doors of an older saved plan get orientation data and its furniture stays put');
   void run;
 }, 2);
+
+/* ---------- floors of a building ---------- */
+const near = (a, b) => ['x', 'y', 'w', 'h'].every(k => Math.abs(a[k] - b[k]) < 0.05), vert = cs => cs.filter(c => c.type === 'stair' || c.type === 'lift');
+section('Floors: list, add, remove, reorder, duplicate', () => {
+  const S = ctx.floorsInit(base()), ids = () => S.floors.map(f => f.id).join(), ap = o => ctx.floorApply(S, o, null);
+  ok(ids() === 'ground,floor_1,terrace' && S.floors.map(f => f.kind).join() === 'ground,office,terrace' && S.floorId === 'floor_1', 'a new project has ground, floor_1 and terrace', S.floors);
+  const a = ap({ op: 'add_floor' }); ok(a.ok && ids() === 'ground,floor_1,floor_2,terrace' && S.floorId === 'floor_2' && a.switched, 'a new office floor goes under the terrace and is opened', ids());
+  ok(ap({ op: 'move_floor', id: 'floor_2', direction: 'down' }).ok && ids() === 'ground,floor_2,floor_1,terrace' && G('floorAnchor')(S).id === 'floor_1', 'reorder; the floor that places the stairs stays the same', ids());
+  ok(!ap({ op: 'move_floor', id: 'terrace', direction: 'up' }).ok && !ap({ op: 'move_floor', id: 'ground', direction: 'down' }).ok && !ap({ op: 'move_floor', id: 'ground' }).ok, 'a floor cannot be moved past the ends');
+  S.zones['Z-01'] = { on: true, touched: true, qty: 33 }; S.profile.hc = 77; const d = ap({ op: 'duplicate_floor', id: 'floor_2', name: 'Copy' });
+  ok(d.ok && ids() === 'ground,floor_2,floor_3,floor_1,terrace' && S.zones['Z-01'].qty === 33 && S.profile.hc === 77 && S.floors[2].name === 'Copy', 'a copy has the same areas and headcount', [ids(), S.zones['Z-01'], S.profile.hc]);
+  S.zones['Z-01'].qty = 5; ap({ op: 'select_floor', id: 'floor_2' }); ok(S.zones['Z-01'].qty === 33, 'changing the copy leaves the original alone'); ap({ op: 'select_floor', id: 'floor_1' }); ok(S.profile.hc === 110 && !(S.zones['Z-01'] || {}).qty, 'every floor keeps its own headcount and areas', S.profile.hc);
+  ok(!ap({ op: 'add_floor', kind: 'ground' }).ok && !ap({ op: 'add_floor', kind: 'x' }).ok && !ap({ op: 'remove_floor', id: 'x' }).ok && !ap({ op: 'nope' }).ok, 'a second ground floor and unknown floors, kinds and ops are refused');
+  const r = ap({ op: 'remove_floor', id: 'floor_1' }); ok(r.ok && r.switched && S.floorId === 'floor_3' && G('floorAnchor')(S).id === 'floor_2' && S.floors.filter(f => f.anchor).length === 1, 'removing the open floor opens the one below; another floor takes over the stairs', [S.floorId, ids()]);
+  ['floor_3', 'floor_2', 'terrace'].forEach(id => ap({ op: 'remove_floor', id })); const last = ap({ op: 'remove_floor' });
+  ok(ids() === 'ground' && S.floorId === 'ground' && !last.ok && /at least one/.test(last.errors[0]) && S.floors.length === 1, 'the last floor cannot be removed', last);
+  ok(S.zones['Z-16'].on && S.zones['Z-01'].on === false, 'the ground floor has its own areas', S.zones['Z-16']);
+  ok(new Set(Array.from({ length: 5 }, () => ap({ op: 'add_floor' }).result.id)).size === 5, 'ids are never used twice');
+});
+section('Floors: unusable or partly broken floor data', () => {
+  for (const bad of [undefined, null, [], {}, 'x', [null, 3, []]]) { const S = base(); if (bad !== undefined) S.floors = bad; S.floorId = 'gone'; ctx.floorsNormalize(S); ok(!('floors' in S) && !('floorId' in S) && G('activeFloor')(S).kind === 'office' && G('floorList')(S).length === 1, 'falls back to a single office floor', bad); }
+  const S = base(); S.floors = [{ id: 'a', kind: 'ground' }, { id: 'a', kind: 'ground', name: '  ' }, { id: '<b>', kind: 'spaceship', zones: 5, plan: { zones: 1 }, cores: [1], ent: { side: 'Q' }, people: { hc: 'many', growth: 5 } }, 7]; S.floorId = 'zzz'; ctx.floorsNormalize(S);
+  ok(S.floors.length === 3 && new Set(S.floors.map(f => f.id)).size === 3 && S.floors.map(f => f.kind).join() === 'ground,office,office' && S.floors.every(f => f.name && /^[\w-]+$/.test(f.id)) && S.floorId === 'a', 'ids, kinds and names are repaired', S.floors);
+  ok(!S.floors[2].zones && !S.floors[2].plan && !S.floors[2].cores && !S.floors[2].ent && S.floors[2].people.hc === undefined && S.floors.filter(f => f.anchor).length === 1, 'unusable parts are dropped', S.floors[2]);
+  ok(ctx.buildPlan(S).zones.length > 0 && ctx.floorPlans(S, null).length === 3, 'and the building still builds');
+}, 3);
+section('Floors: a single-floor project is unchanged', () => {
+  for (const k of ['default_office', 'coords_rotated']) {
+    const plain = f => { const p = JSON.parse(JSON.stringify(f)); delete p.created; return JSON.stringify(p); }, S = FIX[k](), p = ctx.buildPlan(S), T = FIX[k](); T.floors = G('defaultFloors')(); T.floorId = 'floor_1'; const q = ctx.buildPlan(T);
+    ok(!('floorKind' in p) && !('floors' in S) && plain(p) === plain(q), `${k}: the office floor of a building is the same layout as the single floor`);
+    ok(ctx.exportDXF(p, S) === ctx.exportDXF(q, T) && ctx.exportCSV(p) === ctx.exportCSV(q) && ctx.exportSVGLayered(p, S) === ctx.exportSVGLayered(q, T), `${k}: and exports the same on its own`);
+    const off = build(FIX[k](), { enabled: false }).p, on = build(T, { enabled: false }).p; ok(sha(JSON.stringify(stripArch(off))) === BASE[k] && sha(JSON.stringify(stripArch(on))) === BASE[k], `${k}: legacy_baseline.json still matches, with and without floors`);
+  }
+  const run = page(), r = run(`Object.assign(S, a); delete S.floors; delete S.floorId; floorsNormalize(S); PLAN = null; go(5); const s = planSig(), n = floorList(S).length; PLAN.edited = true; PLAN.zones[0].label = 'Mine'; floorRun([{ op: 'add_floor', kind: 'terrace' }]); const kind = PLAN.floorKind; floorRun([{ op: 'select_floor', id: 'floor_1' }]); return [n, s === planSig(), PLAN.sig === s, PLAN.zones[0].label, kind];`, FIX.default_office());
+  ok(r[0] === 1 && r[1] && r[2] && r[3] === 'Mine' && r[4] === 'terrace', 'a legacy project can grow floors; its signature and manual edits stay', r);
+}, 8);
+for (const [k, f] of Object.entries(FIX_FLOORS)) section(`Building ${k}: ground, office floor, terrace`, () => {
+  const S = f(), l = ctx.floorPlans(S, null), r = ctx.floorStackReport(l), [g, o, t] = l.map(x => x.plan);
+  ok(r.ok, 'stairs line up and every area on every floor is reached on foot from the ground entrance', r.errors); ok(l.map(x => x.level).join() === '0,1,2', 'levels');
+  // shared circulation, compared directly
+  const cs = l.map(x => vert(ctx.flUnturned(x.plan))); ok(cs[0].length > 0 && cs.every(c => c.length === cs[1].length && c.every((q, i) => q.type === cs[1][i].type && near(q, cs[1][i]))), 'the same stairs and lifts at the same place on all floors', cs);
+  ok(r.shafts.every(s => s.floors.length === 3) && r.floors.every(x => x.reached && x.stairs === cs[0].filter(c => c.type === 'stair').length), 'every stair is reached on every floor', r.floors);
+  // ground
+  const has = (p, id) => p.zones.filter(z => z.zid === id && z.rect.w * z.rect.h > 3).length, d = g.arch.doors.find(x => x.kind === 'entry'), s = ctx.floorSite(g), E = g.arch.entrance;
+  ok(has(g, 'Z-16') === 1 && has(g, 'Z-17') === 1 && has(g, 'Z-18') === 1 && !has(g, 'Z-01'), 'ground: reception, waiting and security, no open office');
+  ok(d && d.threshold > 0 && g.arch.diag.counts.errors === 0, 'ground: main entry with a threshold, no hard errors', g.arch.diag.errors);
+  ok(s.setback === 3 && s.boundary.every(q => !ctx.pip(q, g.pts)) && Math.abs(s.gate.width - 4) < 1e-6 && s.clear >= 3 - 1e-6 && Math.abs(((s.gate.a[0] + s.gate.b[0]) / 2 - E.at[0]) * E.n[1] + ((s.gate.a[1] + s.gate.b[1]) / 2 - E.at[1]) * E.n[0]) < 2.5, 'ground: the gate stands on the setback line in front of the entrance', s);
+  // office
+  const real = o.zones.filter(z => z.zid !== 'SPARE'), keep = ctx.arKeepouts(o.arch.doors); ok(!('floorKind' in o) && has(o, 'Z-08') && has(o, 'Z-05') && has(o, 'Z-01') && o.corridors.length && o.corridors.every(c => c.clear >= 0.9 - 1e-6) && !real.some(z => arPenOf(z, keep)), 'office: desks, cabins and meeting rooms, clear corridors and door swings');
+  // terrace
+  const deck = t.zones.filter(z => z.role === 'deck'), sum = deck.reduce((n, z) => n + z.rect.w * z.rect.h, 0); ok(deck.length && sum > 0.5 * ctx.polyArea(t.pts) && deck.every(z => !z.enclosed), 'terrace: mostly open deck', sum);
+  ok(t.zones.filter(z => z.role === 'pergola').length === 1 && t.zones.filter(z => z.role === 'mep').length === 1 && !t.cores.some(c => c.type === 'wash') && !t.cols.length, 'terrace: pergola and MEP zone, no washrooms or columns');
+  ok(t.zones.every(z => [[z.rect.x, z.rect.y], [z.rect.x + z.rect.w, z.rect.y + z.rect.h]].every(q => ctx.pip(q, t.pts))) && !t.zones.some((z, i) => t.zones.some((q, j) => j > i && inter(z.rect, q.rect)) || t.cores.some(c => inter(c, z.rect))), 'terrace: zones stay inside the parapet and overlap nothing');
+  ok(!ctx.floorShapes(t).some(x => x.layer === 'BULKHEAD' && x.pts && deck.some(z => inter(ctx.bbox(x.pts), z.rect))), 'terrace: the bulkhead is drawn around the stairs and lifts only, not around open deck');
+  ok(t.roof.railH >= 1 && ctx.floorShapes(t).filter(x => x.layer === 'PARAPET' && x.pts).length === 2 && G('flBulkheads')(t).length >= 1 && !t.arch.doors.some(x => x.kind === 'entry') && !t.arch.envelope.glazing.length && t.arch.doors.some(x => x.kind === 'exit' && !x.missing), 'terrace: parapet all round, a bulkhead with a door to the deck, no street entrance or windows');
+}, 8);
+for (const [k, f] of Object.entries(FIX_FLOORS)) section(`No empty rooms and a grand entrance: ${k}`, () => {
+  // every layout option of the ground floor, the terrace, and both again with the architectural checks off
+  const S = f(), at = (id, arch) => { const q = ctx.floorState(S, id); q.floors = S.floors; q.arch = { ...(q.arch || {}), ...arch }; return ctx.buildPlan(q); };
+  const blank = p => p.zones.filter(z => z.zid === 'SPARE' || !z.label || (z.enclosed && !(z.furn || []).length) || (z.zid !== 'CUSTOM' && !(z.furn || []).length)), used = p => p.zones.map(z => z.rect).concat(p.cores, p.corridors, G('arFoyers')(p)).reduce((s, r) => s + r.w * r.h, 0) / ctx.polyArea(p.pts);
+  for (const v of G('OPTION_VARIANTS')) {
+    const p = at('ground', { variant: v }), role = r => p.zones.filter(z => z.role === r), E = p.arch.entrance, hall = role('foyer_atrium')[0];
+    ok(p.emptyRoomCount === 0 && !blank(p).length, `ground, ${v}: emptyRoomCount === 0`, [p.emptyRoomCount, blank(p).map(z => z.label)]); ok(used(p) > 0.98, `ground, ${v}: the whole slab has a use`, used(p));
+    ok(!p.arch.diag.counts.errors, `ground, ${v}: no hard errors`, p.arch.diag.errors);
+    ok(hall && G('arRectDist')(hall.rect, { x: E.at[0], y: E.at[1], w: 0, h: 0 }) < 0.05 && E.width >= 1.8 && E.leaves === 2 && ['Z-16', 'Z-17', 'Z-18'].every(id => p.zones.filter(z => z.zid === id).length === 1), `ground, ${v}: wide double doors open into the foyer; reception, lounge and security once each`, [hall && hall.rect, E]);
+    if (v === 'balanced') { const n = t => p.zones.flatMap(z => z.furn || []).filter(x => x.t === t).length; ok(E.style === 'grand_commercial' && E.width >= 2.4 && n('turnstile') >= 2 && n('backdrop') === 1 && n('rdesk') === 1 && n('planter') >= 2 && ['Z-08', 'Z-14', 'Z-13', 'Z-19'].every(id => p.zones.some(z => z.zid === id)) && ctx.floorShapes(p).some(x => x.text === 'CANOPY'), 'ground: canopy, access line, feature desk with backdrop, planters, visitor meeting, pantry, cafeteria and mail / loading', [E, n('turnstile'), n('backdrop')]); }
+  }
+  const t = at('terrace', {}), tr = r => t.zones.filter(z => z.role === r); ok(t.emptyRoomCount === 0 && !blank(t).length && !t.arch.diag.counts.errors && used(t) > 0.9, 'terrace: emptyRoomCount === 0', [blank(t).map(z => z.label), used(t)]);
+  ok(tr('maintenance').length && tr('mep')[0].furn.some(x => x.t === 'hvac') && tr('deck').some(z => z.use === 'dining' && z.furn.some(x => x.t === 'dtable')) && t.zones.some(z => (z.furn || []).some(x => x.t === 'planter')) && ctx.floorShapes(t).some(x => x.layer === 'DRAINAGE'), 'terrace: screened plant with a maintenance path, dining, planters and the drainage line');
+  ok(['ground', 'terrace'].every(id => at(id, { enabled: false }).emptyRoomCount === 0) && at('ground', { variant: 'legacy' }).emptyRoomCount === 0 && !('emptyRoomCount' in ctx.buildPlan(S)), 'checks off and legacy packing leave nothing empty either; office floors are not touched');
+}, 9);
+section('Floors: connection faults are found', () => {
+  const S = FIX_FLOORS.three_floors(), l = ctx.floorPlans(S, null), codesOf = (i, fn) => { const m = l.map((x, j) => ({ ...x, plan: j === i ? clone(x.plan) : x.plan })); fn(m[i].plan); const r = ctx.floorStackReport(m); return r.ok ? [] : r.errors.filter(e => e.floor === m[i].id).map(e => e.code); };
+  ok(codesOf(0, p => { p.cores.forEach(c => { c.x += 1; }); }).includes('stack_misaligned'), 'stairs that moved on one floor');
+  ok(codesOf(0, p => { p.cores = p.cores.filter(c => c.type !== 'stair'); p.arch.doors = p.arch.doors.filter(d => d.core == null); }).includes('stack_misaligned'), 'a stair missing on one floor');
+  ok(codesOf(2, p => { p.arch.doors.forEach(d => { if (d.core != null) d.missing = true; }); }).includes('floor_unreachable'), 'stairs without a door onto the terrace');
+  ok(codesOf(1, p => { const z = p.zones.find(q => q.enclosed && q.zid === 'Z-08'); p.arch.doors = p.arch.doors.filter(d => d.zu !== z.uid); }).includes('area_cut_off'), 'a room nobody can get into from the stairs');
+  ok(codesOf(2, p => { p.roof.railH = 0.6; }).includes('parapet_low'), 'a parapet that is too low');
+  const N = FIX_FLOORS.three_floors(); N.floor.cores = []; const r = ctx.floorStackReport(ctx.floorPlans(N, null)); ok(!r.ok && ['no_stair', 'floor_unreachable', 'no_bulkhead'].every(c => r.errors.some(e => e.code === c)), 'a building without any stair', r.errors.map(e => e.code));
+}, 5);
+section('Floors: exports keep a set of layers per floor', () => {
+  const S = FIX_FLOORS.three_floors(), l = ctx.floorPlans(S, null), pairs = t => { const a = t.split('\r\n'), o = []; for (let i = 0; i + 1 < a.length; i += 2) o.push([a[i], a[i + 1]]); return o; };
+  for (const opts of [undefined, { layers: 'cad' }]) {
+    const g = pairs(ctx.exportDXFFloors(l, S, opts)), decl = new Set(), used = {}; let ent = false; g.forEach(([c, v], i) => { if (c === '0' && v === 'LAYER') decl.add(g[i + 1][1]); if (c === '2' && v === 'ENTITIES') ent = true; if (ent && c === '8') used[v] = (used[v] || 0) + 1; });
+    const n = opts ? 'CAD' : 'default', singles = l.map(f => pairs(ctx.exportDXF(f.plan, S, opts)).filter(([c]) => c === '8').length); ok(Object.keys(used).every(x => decl.has(x) && /^[A-Z0-9$_-]{1,31}$/.test(x) && /^(GROUND|FLOOR_1|TERRACE)_/.test(x)), `${n} DXF: every layer belongs to one floor, is declared and has a valid R12 name`, Object.keys(used).filter(x => !decl.has(x)));
+    ok(+g[g.findIndex(([c, v], i) => c === '2' && v === 'LAYER' && g[i + 1][0] === '70') + 1][1] === decl.size && Object.values(used).reduce((a, b) => a + b, 0) === singles.reduce((a, b) => a + b, 0), `${n} DXF: nothing is lost against the single-floor files`);
+    ok(['GROUND_SITE', 'TERRACE_PARAPET', 'TERRACE_BULKHEAD', 'TERRACE_PERGOLA'].every(x => used[x] > 0) && g[g.length - 1].join() === '0,EOF', `${n} DXF: site, parapet, bulkhead and pergola have layers`);
+    // the floors stand side by side
+    const span = {}; let layer = '', type = ''; g.forEach(([c, v]) => { if (c === '0') type = v; if (c === '8') layer = v.split('_')[0]; if (ent && c === '10' && type === 'VERTEX') { const s = span[layer] = span[layer] || [Infinity, -Infinity]; s[0] = Math.min(s[0], +v); s[1] = Math.max(s[1], +v); } }); ok(span.GROUND[1] < span.FLOOR[0] && span.FLOOR[1] < span.TERRACE[0], `${n} DXF: floors do not overlap`, span);
+  }
+  const svg = ctx.exportSVGFloors(l, S), ids = [...svg.matchAll(/ id="([^"]+)"/g)].map(m => m[1]); ok(new Set(ids).size === ids.length && ['FLOOR_GROUND', 'FLOOR_FLOOR_1', 'FLOOR_TERRACE', 'GROUND_WALLS', 'FLOOR_1_FURNITURE', 'TERRACE_PARAPET', 'GROUND_SITE'].every(x => ids.includes(x)) && (svg.match(/<g[ >]/g) || []).length === (svg.match(/<\/g>/g) || []).length, 'SVG: a group per floor with its own layers, ids are unique', ids);
+  const csv = ctx.exportCSVFloors(l), rows = csv.slice(1).split('\r\n'); ok(rows[0].startsWith('"Floor","Zone ID"') && rows.length === 1 + l.reduce((n, f) => n + ctx.boq(f.plan).length, 0) && ['Ground floor', 'Floor 1', 'Terrace'].every(n => rows.some(x => x.startsWith(`"${n}",`))), 'CSV: every BOQ line names its floor');
+}, 5);
+section('Floors: page and assistant', () => {
+  const run = page(), T = `const t = n => AI_TOOLS.find(x => x.name === n), ap = ops => { try { return t('apply_patch').execute({ ops }); } catch (e) { return { error: e.message }; } };`;
+  const a = run(`S.floor.coreMode = 'fixed'; PLAN = null; go(5); return [aiState().building, S.floorId, PLAN.floorKind || null];`); ok(a[0].floors.map(f => f.id).join() === 'ground,floor_1,terrace' && a[1] === 'floor_1' && a[2] === null, 'the page starts with three floors and the office floor open', a);
+  const b = run(`${T} PLAN.edited = true; PLAN.zones[0].label = 'Mine'; pushUndo(); const n = ED.undo.length, r = ap([{ op: 'select_floor', id: 'ground' }]), k = PLAN.floorKind, z = PLAN.zones.some(x => x.zid === 'Z-16'); ap([{ op: 'select_floor', id: 'floor_1' }]); return [r, k, z, PLAN.zones[0].label, PLAN.edited, PLAN.sig === planSig(), ED.undo.length === n];`); ok(b[0].open_floor === 'ground' && b[1] === 'ground' && b[2] && b[3] === 'Mine' && b[4] && b[5] && b[6], 'switching floors keeps manual edits and their undo', b);
+  const r = run(`${T} rotateLayout(1); floorRun([{ op: 'select_floor', id: 'terrace' }]); const rot = [PLAN.rot]; floorRun([{ op: 'select_floor', id: 'floor_1' }]); rotateLayout(-1); floorRun([{ op: 'select_floor', id: 'terrace' }]); rot.push(PLAN.rot); rotateLayout(1); floorRun([{ op: 'select_floor', id: 'floor_1' }]); rot.push(PLAN.rot, PLAN.edited, floorStackReport(floorPlans(S, PLAN)).ok); rotateLayout(-1); return rot;`); ok(JSON.stringify(r) === '[90,0,90,true,true]', 'turning the layout turns the whole building, edited floors included', r);
+  const c = run(`${T} const s0 = floorSnap().json, r = ap([{ op: 'add_floor', name: 'Studio' }, { op: 'move_floor', id: 'floor_2', direction: 'up' }, { op: 'remove_floor', id: 'nope' }]); return [r, s0 === floorSnap().json, ap([{ op: 'add_floor' }, { op: 'widen_corridor', corridor: 0, width: 2 }]), floorList(S).length];`); ok(/Rejected/.test(c[0].error) && c[1] && /separate/.test(c[2].error) && c[3] === 3, 'a batch with a bad floor op changes nothing; floor ops go on their own', [c[0], c[1], c[2]]);
+  const d = run(`${T} const r = ap([{ op: 'add_floor', name: 'Studio' }]), n = S.floors.map(f => f.name).join(); ap([{ op: 'remove_floor', id: 'floor_1' }]); const m = S.floors.length; t('undo').execute({ scope: 'building', steps: 2 }); return [r.result, n, m, S.floors.length, S.floorId, PLAN.zones[0].label];`); ok(d[1] === 'Ground floor,Floor 1,Studio,Terrace' && d[2] === 3 && d[3] === 3 && d[4] === 'floor_1' && d[5] === 'Mine', 'add, remove and undo, with the edited layout brought back', d);
+  const e = run(`${T} ap([{ op: 'select_floor', id: 'terrace' }]); const x = [ap([{ op: 'move_entrance', side: 'N' }]), PLAN.floorKind]; floorSet('terrace', { pergola: false, railH: 1.2 }); go(5); x.push(PLAN.zones.some(z => z.role === 'pergola'), PLAN.roof.railH); return x;`); ok(/no entrance/.test(e[0].error) && e[1] === 'terrace' && e[2] === false && e[3] === 1.2, 'terrace: options apply and entrance changes are refused', e);
+  // save → load
+  const f = run(`floorRun([{ op: 'select_floor', id: 'ground' }]); const file = JSON.parse(JSON.stringify(S)); const q = JSON.parse(JSON.stringify(file)); floorsNormalize(q); const l = floorPlans(q, null), o = l.find(x => x.id === 'floor_1'); return [JSON.stringify(q) === JSON.stringify(file), o.plan.zones[0].label, l.length, l[2].plan.roof.railH];`); ok(f[0] && f[1] === 'Mine' && f[2] === 3 && f[3] === 1.2, 'a saved building loads with every floor and its edits', f);
+}, 8);
 
 /* ---------------------------------------------------------- */
 /* Runner. Sections do not depend on each other, so a full run hands them to a few child processes and prints the results in order. */

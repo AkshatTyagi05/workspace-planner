@@ -1,0 +1,968 @@
+--- a/engine.js
++++ b/engine.js
+@@ -502,4 +502,5 @@
+    dry returns only the fit score of the packed plan */
+ function buildPlan(S, tune, dry) {
++  if (S.floors && typeof floorBuildInput === 'function') { S = floorBuildInput(S); if (S.plan) return S.plan; }   // one floor of a building (floors.js)
+   // V = circulation-first layout variant (arch.js); null keeps the original packing exactly
+   let V = null;
+@@ -800,4 +801,5 @@
+   const plan = { pts, cores, cols, area: prog.area, zones, corridors, ent, prog, desksPlaced, desksReq, warnings, P, bb: bbox(pts), created: new Date(), rot: 0 };
+   if (arch) { plan.arch = arch; plan.variant = arch.cfg.variant; }
++  if (S.floorKind) floorTag(plan, S);
+   const turns = Math.round(((S.layoutRot || 0) % 360 + 360) % 360 / 90);
+   for (let i = 0; i < turns; i++) rotatePlan(plan, 1);
+--- a/arch.js
++++ b/arch.js
+@@ -434,4 +434,5 @@
+ function arGlazing(plan, cfg, doors) {
+   doors = (doors || []).concat(arMouth(plan), arFoyers(plan).map(r => { const E = plan.arch.entrance, hz = E.n[1] !== 0; return hz ? { x1: r.x, y1: E.at[1], x2: r.x + r.w, y2: E.at[1] } : { x1: E.at[0], y1: r.y, x2: E.at[0], y2: r.y + r.h }; }));
++  if (plan.floorKind === 'terrace') return [];                // a parapet, not a facade
+   const edges = arEdges(plan.pts), out = [];
+   const seg = (e, s, t, extra) => ({ x1: e.a[0] + e.ux * s, y1: e.a[1] + e.uy * s, x2: e.a[0] + e.ux * t, y2: e.a[1] + e.uy * t, edge: e.i, ...extra });
+@@ -587,4 +588,5 @@
+ /* Doors of the resolved entrance: the entrance itself, plus the inner door line of a vestibule */
+ function arEntryDoors(plan, P) {
++  if (plan.floorKind === 'terrace') return [];               // people come up the stairs and lifts
+   const E = plan.arch && plan.arch.entrance; if (!E) { const d = arEntryDoor(plan, P); return d ? [d] : []; }
+   const hz = E.n[1] !== 0, on = hz ? E.n[1] : E.n[0], obst = (plan.cols || []).map(colRect).concat(plan.cores || []), edges = arEdges(plan.pts);
+@@ -1274,5 +1276,5 @@
+       if (fl < 0) continue;
+       if (d.kind === 'entry') { side.entry.push(fl); side.exit.push(fl); }
+-      else if (d.kind === 'exit' || d.kind === 'service') side.exit.push(fl);
++      else if (d.kind === 'exit' || d.kind === 'service') { side.exit.push(fl); if (plan.floorKind === 'terrace') side.entry.push(fl); }
+       else if (d.kind === 'opening' && d.coreType === 'lobby') side.lobby.push(fl);
+       else if (d.kind === 'balcony') (side.balcony[d.bal] = side.balcony[d.bal] || []).push(fl);
+@@ -1559,5 +1561,5 @@
+   // reachability and egress on the walkability grid
+   const G = arGrid(plan, A.doors || []), seeds = G.side.entry.concat(G.side.lobby), reach = arBFS(G, seeds), dj = arDijkstra(G, G.side.exit);
+-  if (!seeds.length) E('no_entry', 'No walkable cell inside the main entrance — the entrance is blocked.', 'entry', plan.ent);
++  if (!seeds.length) E('no_entry', plan.floorKind === 'terrace' ? 'No stair or lift lobby opens onto the terrace.' : 'No walkable cell inside the main entrance — the entrance is blocked.', 'entry', plan.ent);
+   const exits = doors.filter(d => d.kind === 'exit' || d.kind === 'service').length + (ent ? 1 : 0);
+   if (!G.side.exit.length) E('no_exit', 'The floor has no usable exit (no stair door and no clear main entrance).', 'exit');
+@@ -1916,4 +1918,5 @@
+ function archEntrancePatch(plan, S, op, opt) {
+   opt = opt || {}; const cur = S.arch || {}, v = LAYOUT_VARIANTS[cur.variant] ? cur.variant : 'balanced', bad = m => ({ ok: false, op: op.op, errors: [m] });
++  if (plan.floorKind === 'terrace') return bad('A terrace has no entrance or layout options; it is reached by the stairs and lifts.');
+   const had = new Set((plan.arch ? plan.arch.diag.errors : []).map(e => e.code));   // kinds of problem the plan already has are not blamed on the change
+   if (op.op === 'select_variant_1_to_10') {
+--- /dev/null
++++ b/floors.js
+@@ -0,0 +1,364 @@
++/* ============================================================
++   Workspace Planner — floors of the building
++   S.floors = [{ id, name, kind: 'ground' | 'office' | 'terrace', … }] from the lowest floor to the highest, S.floorId = the floor being
++   edited. The open floor lives in S itself (S.floor, S.zones, S.profile, S.arch), so every control works on it as before; the other
++   floors keep their own part in their record and are swapped in by floorSwitch. A project without S.floors has one office floor and
++   behaves exactly as it always did.
++     shared by the whole building: outline, columns, stairs / lifts / washrooms, planning standards, code preset, layout rotation
++     per floor:                    areas, headcount, entrance, balconies, layout option, manual edits
++   One floor (the anchor) decides where the stairs and lifts stand; every other floor is packed around that same position.
++   ============================================================ */
++const FLOOR_KINDS = { ground: 'Ground floor', office: 'Office floor', terrace: 'Terrace' };
++const FL_VERTICAL = new Set(['stair', 'lift', 'lobby', 'shaft', 'core']);
++const FL_PEOPLE = ['mode', 'hc', 'growth', 'cxo', 'dir', 'mgr', 'style', 'sharing', 'density'];
++const FL_SHARED_ARCH = ['code', 'sprinklered', 'repair', 'strict'];
++const FL_PARTS = ['zones', 'people', 'ent', 'balconies', 'arch', 'plan', 'cores', 'key'];
++const flClone = o => o === undefined ? undefined : JSON.parse(JSON.stringify(o));
++const flStable = o => Array.isArray(o) ? `[${o.map(flStable).join()}]` : o && typeof o === 'object' ? `{${Object.keys(o).filter(k => o[k] !== undefined).sort().map(k => JSON.stringify(k) + ':' + flStable(o[k])).join()}}` : JSON.stringify(o) || 'null';
++
++/* ---------- the list ---------- */
++const defaultFloors = () => [{ id: 'ground', name: 'Ground floor', kind: 'ground' }, { id: 'floor_1', name: 'Floor 1', kind: 'office', anchor: true }, { id: 'terrace', name: 'Terrace', kind: 'terrace' }];
++const floorList = S => Array.isArray(S.floors) && S.floors.length ? S.floors : [{ id: 'floor_1', name: 'Floor 1', kind: 'office', anchor: true }];
++const activeFloor = S => { const l = floorList(S); return l.find(f => f.id === S.floorId) || l[0]; };
++const floorAnchor = S => { const l = floorList(S); return l.find(f => f.anchor) || l.find(f => f.kind === 'office') || l.find(f => f.kind !== 'terrace') || l[0]; };
++/* New project: three floors, with the office floor open so the page starts on the layout it always started on */
++function floorsInit(S) { S.floors = defaultFloors(); S.floorId = 'floor_1'; return S; }
++/* Loaded data: an unusable list means a single-floor project; anything repairable is repaired */
++function floorsNormalize(S) {
++  const raw = Array.isArray(S.floors) ? S.floors.filter(f => f && typeof f === 'object' && !Array.isArray(f)) : [];
++  if (!raw.length) { delete S.floors; delete S.floorId; return S; }
++  const ids = new Set(); let ground = false, anchor = false;
++  S.floors = raw.map(f => {
++    let kind = FLOOR_KINDS[f.kind] ? f.kind : 'office'; if (kind === 'ground') { if (ground) kind = 'office'; ground = true; }
++    let id = typeof f.id === 'string' && /^[\w-]{1,40}$/.test(f.id) ? f.id : ''; if (!id || ids.has(id)) id = flNewId(ids, kind); ids.add(id);
++    const out = { ...f, id, kind, name: typeof f.name === 'string' && f.name.trim() ? f.name.trim().slice(0, 60) : flName(id, kind) };
++    if (f.anchor && !anchor) anchor = true; else delete out.anchor;
++    ['zones', 'people', 'ent', 'arch', 'plan'].forEach(k => { if (k in out && (!out[k] || typeof out[k] !== 'object' || Array.isArray(out[k]))) delete out[k]; });
++    if (out.ent && !(['N', 'E', 'S', 'W'].includes(out.ent.side) && isFinite(out.ent.pos))) delete out.ent;
++    if (out.zones) Object.keys(out.zones).forEach(k => { if (!out.zones[k] || typeof out.zones[k] !== 'object') delete out.zones[k]; });
++    if (out.people) Object.keys(out.people).forEach(k => { if (!FL_PEOPLE.includes(k) || (k === 'style' ? !STYLES[out.people[k]] : k === 'mode' ? !['hc', 'area'].includes(out.people[k]) : !isFinite(out.people[k]))) delete out.people[k]; });
++    if (out.cores && !(Array.isArray(out.cores) && out.cores.every(c => c && ['x', 'y', 'w', 'h'].every(k => isFinite(c[k]))))) delete out.cores;
++    if ('balconies' in out && !Array.isArray(out.balconies)) delete out.balconies;
++    if (out.plan && !(Array.isArray(out.plan.zones) && Array.isArray(out.plan.pts) && Array.isArray(out.plan.cores))) delete out.plan;
++    return out;
++  });
++  if (!ids.has(S.floorId)) S.floorId = S.floors[0].id;
++  floorAnchor(S).anchor = true;
++  return S;
++}
++function flNewId(ids, kind) {
++  if (kind !== 'office' && !ids.has(kind)) return kind;
++  const base = kind === 'terrace' ? 'terrace' : 'floor'; let n = kind === 'terrace' ? 2 : 1; while (ids.has(`${base}_${n}`)) n++; return `${base}_${n}`;
++}
++const flName = (id, kind) => { const n = /_(\d+)$/.exec(id); return kind === 'office' ? `Floor ${n ? n[1] : id}` : FLOOR_KINDS[kind] + (n ? ' ' + n[1] : ''); };
++
++/* ---------- areas each kind of floor starts with ---------- */
++function floorPreset(kind) {
++  if (kind === 'office') return {};                          // whatever is recommended for the headcount
++  const on = kind === 'ground' ? { 'Z-16': 1, 'Z-17': 1, 'Z-18': 1, 'Z-11': 1, 'Z-13': 1, 'Z-08': 2, 'Z-14': 1 } : {};
++  return Object.fromEntries(ZONES.map(z => [z.id, { on: !!on[z.id], touched: true, ...(on[z.id] > 1 ? { qty: on[z.id] } : {}) }]));
++}
++
++/* ---------- one floor as a planner state of its own ---------- */
++const flPeople = p => Object.fromEntries(FL_PEOPLE.filter(k => p[k] !== undefined).map(k => [k, p[k]]));
++const flIsOpen = (S, f) => activeFloor(S).id === f.id;
++/* a floor without its own headcount / entrance follows the anchor floor */
++const flPeopleOf = (S, f) => flIsOpen(S, f) ? flPeople(S.profile) : f.people || (f.id === floorAnchor(S).id ? flPeople(S.profile) : flPeopleOf(S, floorAnchor(S)));
++const flEntOf = (S, f) => flIsOpen(S, f) ? S.floor.ent : f.ent || (f.id === floorAnchor(S).id ? S.floor.ent : flEntOf(S, floorAnchor(S)));
++function floorState(S, id) {
++  const f = floorList(S).find(x => x.id === id); if (!f || flIsOpen(S, f)) return { ...S };
++  const q = { ...S, floorId: id, floor: { ...S.floor, ent: flClone(flEntOf(S, f)) }, profile: { ...S.profile, ...flPeopleOf(S, f) }, zones: flClone(f.zones) || floorPreset(f.kind) };
++  if (f.balconies) q.floor.balconies = flClone(f.balconies); else delete q.floor.balconies;
++  const a = { ...(flClone(f.arch) || {}) }; FL_SHARED_ARCH.forEach(k => { if (S.arch && S.arch[k] !== undefined) a[k] = S.arch[k]; else delete a[k]; });
++  if (Object.keys(a).length) q.arch = a; else delete q.arch;
++  return q;
++}
++/* What a floor's layout depends on, whatever order the keys were written in. An edited plan is only reused while this still matches. */
++function flKey(S) {
++  const z = {}; Object.entries(S.zones || {}).forEach(([k, o]) => { if (o && Object.keys(o).some(p => o[p] != null && o[p] !== false)) z[k] = o; });
++  return flStable([{ ...S.floor, trace: null }, S.profile, z, S.arch || {}, S.matrix ? S.matrix.rev || S.matrix : 0]);
++}
++/* Put the open floor's data into its record (floorSwitch and floorPlans). `plan` = its up-to-date layout: where its stairs stand is
++   noted, and the whole layout is kept when it was edited by hand. */
++function flStash(S, plan) {
++  const f = activeFloor(S), a = floorAnchor(S), same = (p, q) => flStable(p) === flStable(q);
++  const people = flPeople(S.profile), ent = flClone(S.floor.ent), arch = { ...(S.arch || {}) }, key = flKey(S); FL_SHARED_ARCH.forEach(k => delete arch[k]);
++  const rec = { ...f }; FL_PARTS.forEach(k => delete rec[k]);
++  rec.zones = flClone(S.zones);
++  if (f.id === a.id || !same(people, flPeopleOf(S, a))) rec.people = people;
++  if (f.id === a.id || !same(ent, flEntOf(S, a))) rec.ent = ent;
++  if (S.floor.balconies) rec.balconies = flClone(S.floor.balconies);
++  if (Object.keys(arch).length) rec.arch = flClone(arch);
++  if (plan) { rec.key = key; rec.cores = flClone(flUnturned(plan)); if (plan.edited) rec.plan = flClone(plan); }
++  S.floors = floorList(S).map(x => x.id === f.id ? rec : x); S.floorId = f.id;
++  return rec;
++}
++const flSaved = (S, f) => f.plan && f.key === flKey(floorState(S, f.id)) ? f.plan : null;
++function flTurn(plan, rot) {                                 // the building was turned while this floor was closed
++  const want = (((rot || 0) % 360) + 360) % 360; let n = 0;
++  while ((plan.rot || 0) !== want && n++ < 4) rotatePlan(plan, 1);
++  if (n && plan.arch) archRevalidate(plan);
++  return plan;
++}
++/* Open another floor. Returns its hand-edited layout, or null when it has to be built. */
++function floorSwitch(S, id, plan) {
++  if (!floorList(S).some(f => f.id === id)) throw new Error(`No floor ${id}.`);
++  if (activeFloor(S).id === id) return plan || null;
++  flStash(S, plan);
++  const f = S.floors.find(x => x.id === id), saved = flSaved(S, f), q = floorState(S, id);
++  S.floorId = id; S.floor.ent = q.floor.ent; if (q.floor.balconies) S.floor.balconies = q.floor.balconies; else delete S.floor.balconies;
++  Object.assign(S.profile, flPeople(q.profile)); S.zones = q.zones; if (q.arch) S.arch = q.arch; else delete S.arch;
++  const bare = { ...f }; FL_PARTS.forEach(k => delete bare[k]); S.floors = S.floors.map(x => x.id === id ? bare : x);
++  return saved ? flTurn(saved, S.layoutRot) : null;
++}
++
++/* ---------- shared stairs and lifts ---------- */
++const FL_MEMO = new Map();
++const flMemo = (key, fn) => { if (FL_MEMO.has(key)) return FL_MEMO.get(key); const v = fn(); if (FL_MEMO.size > 24) FL_MEMO.delete(FL_MEMO.keys().next().value); FL_MEMO.set(key, v); return v; };
++/* the cores of a plan with the layout rotation taken out, so floors can be compared */
++function flUnturned(plan) {
++  const n = Math.round(((plan.rot || 0) % 360) / 90); if (!n) return plan.cores;
++  const p = { pts: plan.pts, cores: plan.cores, cols: [], corridors: [], zones: [], ent: [0, 0], bb: plan.bb || bbox(plan.pts), rot: plan.rot };
++  for (let i = n; i < 4; i++) rotatePlan(p, 1);
++  return p.cores.map(c => ({ ...c, x: arR3(c.x), y: arR3(c.y), w: arR3(c.w), h: arR3(c.h) }));
++}
++/* Where the anchor floor's layout puts the stairs, lifts and washrooms */
++function floorCores(S) {
++  const a = floorAnchor(S), q = floorState(S, a.id), cfg = archCfg(q); if (a.cores && a.key === flKey(q)) return flClone(a.cores);
++  if (q.floor.coreMode !== 'vary' || !cfg.enabled || cfg.variant === 'legacy') return flClone(S.floor.cores);
++  return flClone(flMemo('cores' + flKey(q), () => buildPlan({ ...q, layoutRot: 0 }).cores));
++}
++/* buildPlan hook: the open floor as a plain single-floor input, or { plan } for a terrace */
++function floorBuildInput(S) {
++  const f = activeFloor(S), q = { ...S }; delete q.floors; delete q.floorId;
++  if (f.id !== floorAnchor(S).id) q.floor = { ...S.floor, cores: floorCores(S), coreMode: 'fixed' };
++  if (f.kind !== 'office') q.floorKind = f.kind;
++  return f.kind === 'terrace' ? { plan: buildTerrace(q) } : q;
++}
++/* What a ground floor or terrace carries besides its layout. Drawn from the plan's current geometry, so it follows edits and rotation. */
++const flNum = (v, d, lo, hi) => v == null || v === '' || !isFinite(+v) ? d : clamp(+v, lo, hi);
++function floorTag(plan, S) {
++  const a = S.arch || {}, s = a.site || {}, t = a.terrace || {};
++  if (S.floorKind === 'ground') { plan.floorKind = 'ground'; plan.site = { setback: flNum(s.setback, 3, 0, 30), gate: flNum(s.gate, 4, 1, 12) }; }
++  if (S.floorKind === 'terrace') { plan.floorKind = 'terrace'; plan.roof = { rail: t.rail === 'railing' ? 'railing' : 'parapet', railH: flNum(t.railH, 1.1, 0.3, 3), pergola: t.pergola !== false, mep: t.mep !== false }; }
++  return plan;
++}
++
++/* ---------- terrace ---------- */
++/* Cut a w × h piece out of a corner of one of the deck rectangles; score picks the best spot */
++function flCarve(deck, cores, w, h, score) {
++  let best = null;
++  deck.forEach((r, i) => [[w, h], [h, w]].forEach(([w0, h0]) => {
++    const fit = (want, has) => has - want >= 1.2 ? want : has <= want + 1.2 && has >= 2.4 ? Math.min(has, want + 1.2) : 0, W = fit(w0, r.w), H = fit(h0, r.h); if (!W || !H) return;
++    [[0, 0], [1, 0], [0, 1], [1, 1]].forEach(([a, b]) => {
++      const c = { x: r.x + a * (r.w - W), y: r.y + b * (r.h - H), w: W, h: H }; if (cores.some(k => arInter(k, arGrow(c, 1.4)))) return;
++      const s = score(c); if (!best || s < best.s - 1e-9) best = { s, c, i };
++    });
++  }));
++  if (!best) return null;
++  const { c } = best, r = deck.splice(best.i, 1)[0], rest = [];
++  if (r.w - c.w > 0.05) rest.push({ x: c.x > r.x + 0.01 ? r.x : c.x + c.w, y: r.y, w: r.w - c.w, h: r.h });
++  if (r.h - c.h > 0.05) rest.push({ x: c.x, y: c.y > r.y + 0.01 ? r.y : c.y + c.h, w: c.w, h: r.h - c.h });
++  deck.push(...rest);
++  return c;
++}
++function buildTerrace(S) {
++  const pts = floorPts(S), cores = flClone((S.floor.cores || []).filter(c => FL_VERTICAL.has(c.type) || !EXCL[c.type]));
++  S = { ...S, floorKind: 'terrace', floor: { ...S.floor, cores, colOn: false } };   // columns stop at the roof slab, washrooms and plant below it
++  const prog = program(S), P = { ...prog.P, deskW: S.profile.deskW, deskD: S.profile.deskD }, warnings = [], bb = bbox(pts), plan0 = floorTag({}, S), roof = plan0.roof;
++  const edge = 0.3, out = (x, y) => !pip([x, y], pts);       // the deck stops short of the parapet
++  const deck = decompose(pts, cores).map(r => {
++    const t = [0.05, 0.35, 0.65, 0.95], l = t.some(k => out(r.x - 0.1, r.y + r.h * k)) ? edge : 0, u = t.some(k => out(r.x + r.w * k, r.y - 0.1)) ? edge : 0;
++    const R = t.some(k => out(r.x + r.w + 0.1, r.y + r.h * k)) ? edge : 0, d = t.some(k => out(r.x + r.w * k, r.y + r.h + 0.1)) ? edge : 0;
++    return { x: r.x + l, y: r.y + u, w: r.w - l - R, h: r.h - u - d };
++  });
++  const box = cores.length ? unionBox(cores) : { x: bb.x + bb.w / 2, y: bb.y + bb.h / 2, w: 0, h: 0 }, duct = cores.find(c => c.type === 'shaft') || box, mid = r => [r.x + r.w / 2, r.y + r.h / 2];
++  const zones = [], add = (o, rect, enclosed) => zones.push({ zid: 'CUSTOM', cat: null, furn: [], ...o, rect, enclosed, uid: 'z' + (zones.length + 1) });
++  let plant = null;
++  if (roof.mep) { plant = flCarve(deck, cores, 5, 3.6, c => arDist(mid(c), mid(duct))); if (plant) add({ label: 'MEP zone (screened)', role: 'mep' }, plant, true); else warnings.push('No room on the roof for an MEP zone.'); }
++  if (roof.pergola) {
++    const c = flCarve(deck, cores, 8, 5, c => arDist(mid(c), mid(box)) + (plant && arDist(mid(c), mid(plant)) < 9 ? 100 : 0));   // near the stairs, away from the plant
++    if (c) { add({ zid: 'Z-15', label: 'Shaded pergola', role: 'pergola', cat: (ZONES.find(z => z.id === 'Z-15') || {}).cat }, c, false); furnish(zones[zones.length - 1], P, []); } else warnings.push('No room on the roof for a pergola.');
++  }
++  deck.sort((a, b) => b.w * b.h - a.w * a.h).forEach((r, i) => add({ label: i ? `Roof deck ${i + 1}` : 'Open roof deck', role: 'deck' }, r, false));
++  const plan = Object.assign({ pts, cores, cols: [], area: prog.area, zones, corridors: [], ent: [box.x + box.w / 2, box.y + box.h / 2], prog, desksPlaced: 0, desksReq: 0, warnings, P, bb, created: new Date(), rot: 0 }, plan0);
++  const cfg = archCfg(S);
++  if (cfg.enabled) {
++    try { archPostProcess(plan, S); plan.variant = cfg.variant; const d = plan.arch.doors.find(x => x.coreType === 'lobby' && !x.missing) || plan.arch.doors.find(x => x.kind === 'exit' && !x.missing); if (d) plan.ent = arDoorMid(d); }
++    catch (e) { delete plan.arch; warnings.push(`Architectural checks could not run on this terrace (${(e && e.message) || e}).`); }
++  }
++  const turns = Math.round((((S.layoutRot || 0) % 360) + 360) % 360 / 90); for (let i = 0; i < turns; i++) rotatePlan(plan, 1);
++  if (plan.arch) { if (turns) archRevalidate(plan); else { arSummarize(plan); plan.arch._sig = arSig(plan, cfg); } }
++  return plan;
++}
++
++/* ---------- drawing: one list of shapes for the screen, SVG, DXF and PDF ---------- */
++/* Main entrance as { at, n, width } (also for a plan without the architectural layer) */
++function flDoorway(plan) {
++  const E = plan.arch && plan.arch.entrance; if (E) return E;
++  let best = null; arEdges(plan.pts).forEach(e => { const o = Math.abs((plan.ent[0] - e.a[0]) * e.nx + (plan.ent[1] - e.a[1]) * e.ny), s = (plan.ent[0] - e.a[0]) * e.ux + (plan.ent[1] - e.a[1]) * e.uy; if (e.ortho && s > -0.1 && s < e.L + 0.1 && (!best || o < best.o)) best = { o, e }; });
++  return { at: plan.ent, n: best ? [Math.round(best.e.nx), Math.round(best.e.ny)] : [0, 1], width: 1.8 };
++}
++/* Site around a ground floor: the boundary at the setback line, broken by a gate straight in front of the main entrance */
++function floorSite(plan) {
++  if (plan.floorKind !== 'ground' || !plan.site || !(plan.site.setback > 0)) return null;
++  const s = plan.site.setback, E = flDoorway(plan), b = bbox(plan.pts), o = { x: b.x - s, y: b.y - s, w: b.w + 2 * s, h: b.h + 2 * s }, hz = E.n[1] !== 0;
++  const line = hz ? (E.n[1] > 0 ? o.y + o.h : o.y) : (E.n[0] > 0 ? o.x + o.w : o.x), lo = hz ? o.x : o.y, hi = lo + (hz ? o.w : o.h), u = hz ? E.at[0] : E.at[1], g = Math.min(plan.site.gate, hi - lo - 0.4), g0 = clamp(u - g / 2, lo + 0.2, hi - 0.2 - g);
++  const p = v => hz ? [v, line] : [line, v], c = [[o.x, o.y], [o.x + o.w, o.y], [o.x + o.w, o.y + o.h], [o.x, o.y + o.h]];
++  const far = c.filter(q => Math.abs((hz ? q[1] : q[0]) - line) > 0.01).sort((q, r) => hz ? q[0] - r[0] : q[1] - r[1]);
++  const pw = Math.max(E.width, 1.5), a = hz ? E.at[1] : E.at[0], r = (w, from, to) => hz ? { x: u - w / 2, y: Math.min(from, to), w, h: Math.abs(to - from) } : { x: Math.min(from, to), y: u - w / 2, w: Math.abs(to - from), h: w };
++  return { setback: s, box: o, boundary: [p(g0), p(lo), far[0], far[1], p(hi), p(g0 + g)], gate: { a: p(g0), b: p(g0 + g), width: g }, path: r(pw, a, line), threshold: r(E.width + 0.6, a, a + (hz ? E.n[1] : E.n[0]) * Math.min(1.2, Math.abs(line - a))), clear: Math.abs(line - a) };
++}
++/* Offset an outline inwards */
++function flInset(pts, t) {
++  const E = arEdges(pts), n = E.length;
++  return E.map((e, i) => { const p = E[(i + n - 1) % n], d = p.ux * e.uy - p.uy * e.ux; if (Math.abs(d) < 1e-6) return [e.a[0] - e.nx * t, e.a[1] - e.ny * t]; const A = [p.a[0] - p.nx * t, p.a[1] - p.ny * t], B = [e.a[0] - e.nx * t, e.a[1] - e.ny * t], k = ((B[0] - A[0]) * e.uy - (B[1] - A[1]) * e.ux) / d; return [A[0] + p.ux * k, A[1] + p.uy * k]; });
++}
++const flBulkheads = plan => arClusters(plan.cores || [], 0.05).filter(g => g.some(c => c.type === 'stair' || c.type === 'lift' || c.type === 'core')).map(g => { const b = unionBox(g); return { ...b, parts: g.reduce((n, c) => n + c.w * c.h, 0) > b.w * b.h - 0.05 ? [b] : g }; });   // parts: what is really built, open deck in a recess stays open
++const flRectPts = r => [[r.x, r.y], [r.x + r.w, r.y], [r.x + r.w, r.y + r.h], [r.x, r.y + r.h]];
++/* [{ layer, pts, closed, w, color, fill, dash }] and [{ layer, text, at, size, color }] in plan metres */
++function floorShapes(plan) {
++  const out = []; if (!plan || !plan.floorKind) return out;
++  const sz = clamp(Math.max(plan.bb.w, plan.bb.h) / 90, 0.25, 0.6);
++  const s = floorSite(plan);
++  if (s) {
++    const c = '#7A5C2E', m = [(s.gate.a[0] + s.gate.b[0]) / 2, (s.gate.a[1] + s.gate.b[1]) / 2], hz = Math.abs(s.gate.a[1] - s.gate.b[1]) < 1e-6, o = hz ? [0, Math.sign(m[1] - plan.bb.y - plan.bb.h / 2)] : [Math.sign(m[0] - plan.bb.x - plan.bb.w / 2), 0];
++    out.push({ layer: 'SITE', pts: flRectPts(s.path), closed: true, w: 0.03, color: '#B9A98C', fill: '#F6F1E7' }, { layer: 'SITE', pts: flRectPts(s.threshold), closed: true, w: 0.04, color: '#1F5FBF', fill: '#E8F0FB' });
++    out.push({ layer: 'SITE', pts: s.boundary, closed: false, w: 0.12, color: c }, { layer: 'SITE', pts: [s.gate.a, s.gate.b], closed: false, w: 0.08, color: '#1F5FBF', dash: true });
++    out.push({ layer: 'SITE', text: `GATE ${arR2(s.gate.width)} m`, at: [m[0] + o[0] * sz * 1.6, m[1] + o[1] * sz * 1.6], size: sz, color: '#1F5FBF', rot: !hz }, { layer: 'SITE', text: `SETBACK ${arR2(s.setback)} m`, at: [s.box.x + s.box.w / 2, s.box.y + (o[1] < 0 ? s.box.h : 0) + (o[1] < 0 ? -sz : sz)], size: sz, color: c });
++  }
++  if (plan.floorKind === 'terrace' && plan.roof) {
++    const R = plan.roof, t = R.rail === 'parapet' ? 0.2 : 0.06, b = plan.bb;
++    out.push({ layer: 'PARAPET', pts: plan.pts, closed: true, w: 0.05, color: '#3F5F28' }, { layer: 'PARAPET', pts: flInset(plan.pts, t), closed: true, w: 0.05, color: '#3F5F28', dash: R.rail === 'railing' });
++    out.push({ layer: 'PARAPET', text: `${R.rail.toUpperCase()} ${R.railH} m HIGH`, at: [b.x + b.w / 2, b.y - sz * 0.9], size: sz, color: '#3F5F28' });
++    flBulkheads(plan).forEach(r => out.push(...r.parts.map(c => ({ layer: 'BULKHEAD', pts: flRectPts(c), closed: true, w: 0.14, color: '#1B2430' })), { layer: 'BULKHEAD', text: 'BULKHEAD', at: [r.x + r.w / 2, r.y - b.y > sz * 2 ? r.y - sz : r.y + r.h + sz], size: sz * 0.8, color: '#1B2430' }));
++    plan.zones.filter(z => z.role === 'pergola').forEach(z => { const r = z.rect, hz = r.w >= r.h; for (let u = 0.4; u < (hz ? r.w : r.h) - 0.1; u += 0.8) out.push({ layer: 'PERGOLA', pts: hz ? [[r.x + u, r.y], [r.x + u, r.y + r.h]] : [[r.x, r.y + u], [r.x + r.w, r.y + u]], closed: false, w: 0.05, color: '#A9855A' }); });
++  }
++  return out;
++}
++/* Extent of the drawing including the site */
++const floorBox = plan => { const s = floorSite(plan); return s ? { x: s.box.x - 0.8, y: s.box.y - 0.8, w: s.box.w + 1.6, h: s.box.h + 1.6 } : plan.bb; };
++const floorSVG = (plan, layer) => floorShapes(plan).filter(s => !layer || s.layer === layer).map(s => s.text != null
++  ? `<text x="${arR3(s.at[0])}" y="${arR3(s.at[1])}" font-size="${arR3(s.size)}" text-anchor="middle" dominant-baseline="middle" font-weight="700" fill="${s.color}"${s.rot ? ` transform="rotate(-90 ${arR3(s.at[0])} ${arR3(s.at[1])})"` : ''} style="pointer-events:none">${s.text}</text>`
++  : `<${s.closed ? 'polygon' : 'polyline'} points="${s.pts.map(p => p.map(arR3).join(',')).join(' ')}" fill="${s.fill || 'none'}" stroke="${s.color}" stroke-width="${s.w}"${s.dash ? ' stroke-dasharray="0.4 0.2"' : ''} style="pointer-events:none"/>`).join('');
++
++/* ---------- every floor's plan, and the checks between them ---------- */
++/* [{ id, name, kind, level, plan }] from the lowest floor up. `live` = the layout on screen, used for the open floor. */
++function floorPlans(S, live) {
++  live = live || buildPlan(S);
++  const q = { ...S, floors: floorList(S).slice() }, open = activeFloor(q).id; q.floorId = open; flStash(q, live);
++  const g = Math.max(0, q.floors.findIndex(f => f.kind === 'ground')), cores = flStable(floorCores(q));
++  return q.floors.map((f, i) => {
++    const saved = f.id === open ? null : flSaved(q, f);
++    const plan = f.id === open ? live : saved ? flTurn(flClone(saved), S.layoutRot)
++      : flMemo(['plan', f.id, f.kind, !!f.anchor, flKey(floorState(q, f.id)), cores, S.layoutRot || 0].join('|'), () => buildPlan(floorState(q, f.id)));
++    return { id: f.id, name: f.name, kind: f.kind, level: i - g, anchor: f.id === floorAnchor(q).id, plan };
++  });
++}
++/* Walkable cells next to each stair and lift: through its door, a lift through its lobby */
++function flAccess(plan) {
++  const doors = (plan.arch && plan.arch.doors || []).filter(d => !d.missing), G = arGrid(plan, doors), cores = plan.cores || [];
++  const free = (x, y) => { const k = G.cellOf(x, y); return k >= 0 && !G.blk[k] ? k : -1; };
++  const byDoor = i => doors.filter(d => d.core === i).flatMap(d => { const out = []; for (let u = d.a + 0.06; u < d.a + d.w; u += 0.12) for (const s of [1, -1]) { const k = d.axis === 'h' ? free(u, d.c + s * G.res * 0.6) : free(d.c + s * G.res * 0.6, u); if (k >= 0) out.push(k); } return out; });
++  const ring = c => { const out = [], o = 0.2; for (let u = 0.1; u < c.w; u += 0.2) out.push(free(c.x + u, c.y - o), free(c.x + u, c.y + c.h + o)); for (let v = 0.1; v < c.h; v += 0.2) out.push(free(c.x - o, c.y + v), free(c.x + c.w + o, c.y + v)); return out.filter(k => k >= 0); };
++  const cells = cores.map((c, i) => {
++    if (!plan.arch) return ring(c);
++    if (c.type !== 'lift') return AR_CORE_DOOR[c.type] ? byDoor(i) : ring(c);
++    const lob = cores.map((l, j) => l.type === 'lobby' && rectsOverlap(l, c, 0.05) ? j : -1).filter(j => j >= 0); return lob.length ? lob.flatMap(byDoor) : ring(c);
++  });
++  const entry = G.side.entry.length ? G.side.entry : plan.arch ? [] : (() => { const E = flDoorway(plan), out = []; for (let d = 0.3; d < 2 && !out.length; d += 0.2) { const k = free(E.at[0] - E.n[0] * d, E.at[1] - E.n[1] * d); if (k >= 0) out.push(k); } return out; })();
++  return { G, cells, entry };
++}
++/* What a floor of this kind must have */
++function floorChecks(f, E, W) {
++  const p = f.plan, has = id => p.zones.some(z => z.zid === id), e = (code, msg) => E.push({ code, floor: f.id, msg: `${f.name}: ${msg}` }), w = (code, msg) => W.push({ code, floor: f.id, msg: `${f.name}: ${msg}` });
++  if (p.arch && p.arch.diag && (f.kind !== 'terrace' || flBulkheads(p).length)) p.arch.diag.errors.slice(0, 3).forEach(x => e(x.code, x.msg));
++  if (f.kind === 'ground') {
++    const s = floorSite(p); if (!s) w('no_setback', 'no setback, so there is no entrance gate or forecourt.'); else if (s.clear < 1.5) w('forecourt_shallow', `only ${arR2(s.clear)} m between the entrance and the gate.`);
++    [['Z-16', 'reception'], ['Z-17', 'waiting area'], ['Z-18', 'security point']].forEach(([id, n]) => { if (!has(id)) w('ground_missing', `no ${n}.`); });
++  } else if (f.kind === 'terrace') {
++    const min = CODE_PRESETS[(p.arch && p.arch.cfg.code) || 'lenient'].railMin; if (p.roof && min && p.roof.railH < min - 1e-6) e('parapet_low', `the ${p.roof.rail} is ${p.roof.railH} m high; the minimum is ${min} m.`);
++    if (!flBulkheads(p).length) e('no_bulkhead', 'no stair or lift comes up to the roof.');
++    if (!p.zones.some(z => z.role === 'deck')) w('no_deck', 'no open deck left.');
++  } else if (f.level > 0 && p.arch && p.arch.doors.some(d => d.kind === 'entry')) w('entrance_above_ground', 'the entrance on the outside wall is above ground level. It needs an outside stair or a bridge; the stairs and lifts are what connect this floor.');
++}
++/* Stairs and lifts: in the same place on every floor, inside every outline, and every area reachable on foot from the ground entrance */
++function floorStackReport(floors) {
++  const errors = [], warnings = [], E = (code, floor, msg) => errors.push({ code, floor: floor.id, msg: `${floor.name}: ${msg}` }), W = (code, floor, msg) => warnings.push({ code, floor: floor.id, msg: `${floor.name}: ${msg}` });
++  const anchor = floors.find(f => f.anchor) || floors[0], n = c => (EXCL[c.type] || EXCL.core).n.toLowerCase().split(' / ')[0], isShaft = c => ['stair', 'lift', 'core'].includes(c.type), near = (a, b) => ['x', 'y', 'w', 'h'].every(k => Math.abs(a[k] - b[k]) < 0.05);
++  const shafts = flUnturned(anchor.plan).filter(isShaft).map(c => ({ type: c.type, x: arR3(c.x), y: arR3(c.y), w: arR3(c.w), h: arR3(c.h), floors: [] }));
++  const at = floors.map(f => {
++    const cs = flUnturned(f.plan), taken = new Set();
++    const hit = shafts.map((s, k) => {
++      const i = cs.findIndex((c, j) => !taken.has(j) && c.type === s.type && near(c, s));
++      if (i >= 0) { taken.add(i); s.floors.push(f.id); return i; }
++      if (floors.length > 1) E('stack_misaligned', f, `${n(s)} ${k + 1} is not where it is on ${anchor.name}. Regenerate this floor to line it up.`); return -1;
++    });
++    cs.forEach((c, i) => { if (isShaft(c) && !taken.has(i) && floors.length > 1) W('stack_extra', f, `a ${n(c)} here does not continue to ${anchor.name}.`); });
++    f.plan.cores.forEach(c => { if (isShaft(c) && !flRectPts(c).every(q => pip(q, f.plan.pts) || onEdge(q, f.plan.pts, 0.03))) E('stack_outside', f, `a ${n(c)} stands outside the floor outline.`); });
++    return hit;
++  });
++  if (floors.length > 1 && !shafts.some(s => s.type !== 'lift')) E('no_stair', anchor, 'there is no stair to the other floors. Add one under Exclusions in Step 1.');
++  // on foot: from the ground entrance to the stairs and lifts, along them to the next floor, and on from their doors there
++  const g = Math.max(0, floors.findIndex(f => f.kind === 'ground')), info = floors.map(f => ({ id: f.id, name: f.name, kind: f.kind, level: f.level, stairs: 0, lifts: 0, reached: false }));
++  const visit = (i, from) => {
++    const f = floors[i], A = flAccess(f.plan), cellsOf = k => at[i][k] >= 0 ? A.cells[at[i][k]] : [];
++    const inn = from ? from.filter(k => cellsOf(k).length) : null, seeds = inn ? inn.flatMap(cellsOf) : f.kind === 'terrace' ? shafts.flatMap((_, k) => cellsOf(k)) : A.entry;
++    if (!seeds.length) { if (from || floors.length > 1) E('floor_unreachable', f, from ? 'no stair or lift arrives here with a clear way out onto the floor.' : 'the entrance does not lead onto the floor.'); return []; }
++    const seen = arBFS(A.G, seeds), got = shafts.map((_, k) => k).filter(k => cellsOf(k).some(c => seen[c])); info[i].reached = true;
++    info[i].stairs = got.filter(k => shafts[k].type !== 'lift').length; info[i].lifts = got.filter(k => shafts[k].type === 'lift').length;
++    const cut = f.plan.zones.filter(z => { if (z.zid === 'SPARE') return false; let any = 0, ok = 0; arZoneCells(A.G, z, k => { if (!A.G.blk[k]) { any++; if (seen[k]) ok++; } }); return any && !ok; });
++    if (cut.length) E('area_cut_off', f, `${cut.slice(0, 3).map(z => z.label).join(', ')}${cut.length > 3 ? ` and ${cut.length - 3} more` : ''} cannot be reached from the ${from ? 'stairs and lifts' : 'entrance'}.`);
++    if (floors.length > 1) {
++      if (!info[i].stairs && shafts.some(s => s.type !== 'lift')) E('stair_unreachable', f, 'no stair can be reached.');
++      if (!info[i].lifts && shafts.some(s => s.type === 'lift')) W('lift_unreachable', f, 'the lifts have no way onto the floor; their lobby is boxed in by other parts of the core.');
++    }
++    return got;
++  };
++  const start = visit(g, null); let cur = start; for (let i = g + 1; i < floors.length; i++) cur = visit(i, cur); cur = start; for (let i = g - 1; i >= 0; i--) cur = visit(i, cur);
++  floors.forEach((f, i) => { floorChecks(f, errors, warnings); if (f.kind === 'terrace' && i < floors.length - 1 && floors[i + 1].kind !== 'terrace') W('terrace_not_top', f, 'an open terrace with a floor above it.'); if (f.kind === 'ground' && i) W('ground_not_lowest', f, `${i} floor${i > 1 ? 's' : ''} below ground level.`); });
++  return { ok: !errors.length, errors, warnings, shafts, floors: info };
++}
++
++/* ---------- changing the list (floor bar and assistant) ---------- */
++const FLOOR_OPS = new Set(['add_floor', 'remove_floor', 'duplicate_floor', 'move_floor', 'rename_floor', 'select_floor']);
++/* Apply one change to S. Returns { ok, errors } or { ok, result, switched, plan }: `plan` replaces the layout on screen when switched. */
++function floorApply(S, op, plan) {
++  op = op || {}; const list = floorList(S), bad = m => ({ ok: false, op: op.op, errors: [m] }), id = op.id == null ? activeFloor(S).id : String(op.id), i = list.findIndex(f => f.id === id), ids = new Set(list.map(f => f.id));
++  const nm = v => typeof v === 'string' && v.trim() ? v.trim().slice(0, 60) : null, make = () => { if (!S.floors) { S.floors = list.map(f => ({ ...f })); S.floorId = list[0].id; } };
++  const out = (f, x) => ({ ok: true, op: op.op, result: { id: f.id, name: f.name, kind: f.kind, floors: floorList(S).map(q => q.id) }, switched: false, ...x });
++  const open = f => { const p = floorSwitch(S, f.id, plan); return out(f, { switched: true, plan: p }); };
++  if (!FLOOR_OPS.has(op.op)) return bad(`Unknown floor op "${op.op}". Use ${[...FLOOR_OPS].join(', ')}.`);
++  if (op.op !== 'add_floor' && i < 0) return bad(`No floor ${op.id}. Floors: ${[...ids].join(', ')}.`);
++  if (op.op === 'select_floor') return activeFloor(S).id === id ? out(list[i]) : open(list[i]);
++  if (op.op === 'rename_floor') { if (!nm(op.name)) return bad('Give the floor a name.'); make(); S.floors[i] = { ...S.floors[i], name: nm(op.name) }; return out(S.floors[i]); }
++  if (op.op === 'add_floor') {
++    const kind = op.kind || 'office'; if (!FLOOR_KINDS[kind]) return bad(`kind must be ${Object.keys(FLOOR_KINDS).join(', ')}.`);
++    if (kind === 'ground' && list.some(f => f.kind === 'ground')) return bad('There is already a ground floor.');
++    let at = kind === 'ground' ? 0 : kind === 'terrace' ? list.length : list.reduce((n, f, k) => f.kind === 'terrace' ? n : k + 1, 0);
++    if (op.after != null) { at = list.findIndex(f => f.id === op.after) + 1; if (!at) return bad(`No floor ${op.after}.`); }
++    make(); const nid = flNewId(ids, kind), f = { id: nid, name: nm(op.name) || flName(nid, kind), kind };
++    S.floors = S.floors.slice(0, at).concat(f, S.floors.slice(at)); return open(f);
++  }
++  if (op.op === 'duplicate_floor') {
++    make(); const q = { ...S, floors: S.floors.slice() }, src = flIsOpen(S, S.floors[i]) ? flStash(q, plan) : S.floors[i], kind = src.kind === 'ground' ? 'office' : src.kind, nid = flNewId(ids, kind), f = { ...flClone(src), id: nid, name: nm(op.name) || flName(nid, kind), kind };
++    delete f.anchor; if (src.kind === 'ground' && f.plan) { delete f.plan.floorKind; delete f.plan.site; }
++    if (!f.people && src.people) f.people = src.people;
++    S.floors = S.floors.slice(0, i + 1).concat(f, S.floors.slice(i + 1)); return open(f);
++  }
++  if (op.op === 'move_floor') {
++    const to = op.to != null && op.to !== '' ? Math.round(+op.to) : i + (op.direction === 'up' ? 1 : op.direction === 'down' ? -1 : NaN);
++    if (!isFinite(to)) return bad('Give direction "up" or "down", or to = the new position counted from 0 at the bottom.');
++    if (to < 0 || to >= list.length) return bad(`${list[i].name} is already the ${to < 0 ? 'lowest' : 'highest'} floor.`);
++    make(); const l = S.floors.slice(), [f] = l.splice(i, 1); l.splice(to, 0, f); S.floors = l; return out(f);
++  }
++  // remove
++  if (list.length <= 1) return bad('A building needs at least one floor.');
++  const f = list[i], next = list[i - 1] || list[i + 1], was = flIsOpen(S, f); let p = plan;
++  if (was) p = floorSwitch(S, next.id, plan);
++  if (f.id === floorAnchor(S).id) {                          // the floors that followed it keep the values they had; another floor takes over the stairs and lifts
++    S.floors = S.floors.map(x => flIsOpen(S, x) ? x : { ...x, people: flPeopleOf(S, x), ent: flClone(flEntOf(S, x)) });
++    S.floors = S.floors.filter(x => x.id !== f.id).map(x => { const y = { ...x }; delete y.anchor; return y; }); floorAnchor(S).anchor = true;
++  } else S.floors = S.floors.filter(x => x.id !== f.id);
++  return out(f, was ? { switched: true, plan: p } : {});
++}
+--- a/app.js
++++ b/app.js
+@@ -58,4 +58,5 @@
+   if (n === 3) renderZones();
+   if (n === 4) renderProgram();
++  renderFloors();
+   if (n === 5) {
+     if (!PLAN || PLAN.sig !== planSig()) {
+@@ -716,5 +717,5 @@
+ }
+ const setAll = fn => { ZONES.forEach(z => { const o = S.zones[z.id] || (S.zones[z.id] = {}); fn(o, z); }); invalidate(); renderZones(); };
+-$('#selRec').onclick = () => setAll(o => { o.touched = false; o.on = null; o.qty = o.unit = o.seats = null; });
++$('#selRec').onclick = () => { const p = floorPreset(activeFloor(S).kind); setAll((o, z) => { o.touched = false; o.on = null; o.qty = o.unit = o.seats = null; Object.assign(o, p[z.id]); }); };
+ $('#selAll').onclick = () => setAll(o => { o.touched = true; o.on = true; });
+ $('#selNone').onclick = () => setAll(o => { o.touched = true; o.on = false; });
+@@ -794,4 +795,5 @@
+   (plan.cols || []).forEach((c, i) => h += colSVG(c, i));
+   h += `<polygon points="${plan.pts.map(p => p.join(',')).join(' ')}" fill="none" stroke="#1B2430" stroke-width="0.3"/>`;
++  if (plan.floorKind) h += floorSVG(plan);
+   if (plan.arch && typeof archSVG === 'function') { try { h += archSVG(plan, opt); } catch (e) { /* drawing the architectural layer is optional */ } }
+   if (opt.labels !== false) {
+@@ -804,4 +806,5 @@
+     });
+   }
++  if (plan.floorKind === 'terrace') return h;                 // no entrance to mark
+   const er = Math.max(b.w, b.h) / 60, e = typeof archEntranceMark === 'function' ? archEntranceMark(plan, er) : plan.ent;
+   h += `<circle cx="${e[0]}" cy="${e[1]}" r="${er}" fill="#1F5FBF" style="pointer-events:none"/><text x="${e[0]}" y="${e[1]}" font-size="${er * 1.1}" fill="#fff" text-anchor="middle" dominant-baseline="central" font-weight="700" style="pointer-events:none">E</text>`;
+@@ -812,5 +815,5 @@
+   if (typeof archRefresh === 'function') { try { archRefresh(PLAN, S); } catch (e) { console.warn('Architectural checks skipped:', e); } }
+   const svg = $('#planSvg'), plan = PLAN;
+-  if (!view.plan) view.plan = fitVB(plan.bb);
++  if (!view.plan) view.plan = fitVB(floorBox(plan));
+   applyVB(svg, 'plan');
+   svg.setAttribute('font-family', 'Segoe UI, Arial, sans-serif');
+@@ -831,4 +834,5 @@
+   });
+   $('#boqBox').innerHTML = h + '</table>';
++  floorCheckSoon();
+   if (typeof renderOptions === 'function') { try { renderOptions(); } catch (e) { console.warn('Layout options skipped:', e); } }
+   if (!ED.sel && !(ED.on && (ED.bsel || selDoor()))) $('#zoneInfo').innerHTML = `<p class="hint" style="margin:0">${ED.on ? 'Click a room, a door, a piece of furniture, a column or a lift / stair / washroom to select it. Drag to move; use Remove (or Del) to take it off the plan. Right-click also selects.' : 'Click any zone on the plan to see its furniture and specification. Use <b>Edit</b> to move rooms and furniture.'}</p>`;
+@@ -1362,9 +1366,11 @@
+   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+ }
+-$('#expPdf').onclick = () => { if (!window.jspdf) { toast('The PDF library could not load. Check your internet connection and reload.'); return; } exportPDF(PLAN, S); };
+-$('#expDxf').onclick = e => download(fname('dxf'), exportDXF(PLAN, S, e && e.shiftKey ? { layers: 'cad' } : undefined), 'application/dxf');   // Shift+click: clean CAD layer set
+-$('#expCsv').onclick = () => download(fname('csv'), exportCSV(PLAN), 'text/csv');
++const allFloors = () => S.floors && S.floors.length > 1 ? floorPlans(S, PLAN) : null;   // null = a single floor, exported exactly as before
++$('#expPdf').onclick = () => { if (!window.jspdf) { toast('The PDF library could not load. Check your internet connection and reload.'); return; } exportPDF(PLAN, S, allFloors()); };
++$('#expDxf').onclick = e => { const o = e && e.shiftKey ? { layers: 'cad' } : undefined, fl = allFloors(); download(fname('dxf'), fl ? exportDXFFloors(fl, S, o) : exportDXF(PLAN, S, o), 'application/dxf'); };   // Shift+click: clean CAD layer set
++$('#expCsv').onclick = () => { const fl = allFloors(); download(fname('csv'), fl ? exportCSVFloors(fl) : exportCSV(PLAN), 'text/csv'); };
+ $('#expSvg').onclick = () => {
+-  const b = PLAN.bb, vb = fitVB(b, 3.5);
++  const fl = allFloors(); if (fl) { download(fname('svg'), exportSVGFloors(fl, S), 'image/svg+xml'); return; }
++  const b = floorBox(PLAN), vb = fitVB(b, 3.5);
+   if (typeof exportSVGLayered === 'function') { try { download(fname('svg'), exportSVGLayered(PLAN, S, vb), 'image/svg+xml'); return; } catch (e) { console.warn('Layered SVG failed, using the flat drawing:', e); } }
+   download(fname('svg'), `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vb.join(' ')}" width="${vb[2] * 20}" height="${vb[3] * 20}" font-family="Arial, sans-serif">${planSVGString(PLAN, {})}</svg>`, 'image/svg+xml');
+@@ -1379,6 +1385,6 @@
+     try {
+       const d = JSON.parse(t); if (!d.state || !d.state.floor) throw 0;
+-      ['arch', 'matrix'].forEach(k => { if (!(k in d.state)) delete S[k]; });   // older files have neither: keep their plan signature
+-      const had = PLAN; Object.assign(S, d.state); PLAN = had;
++      ['arch', 'matrix', 'floors', 'floorId'].forEach(k => { if (!(k in d.state)) delete S[k]; });   // older files have neither: keep their plan signature
++      const had = PLAN; Object.assign(S, d.state); PLAN = had; floorsNormalize(S); FLOOR.undo = [];   // no floors in the file: a single-floor project
+       // saved when every layout shared the Step 1 entrance: keep the chosen layout's entrance there instead of moving it
+       const v0 = S.arch && S.arch.variant;
+@@ -1400,4 +1406,62 @@
+ $$('#unitSeg button').forEach(b => b.onclick = () => { S.unit = b.dataset.u; $$('#unitSeg button').forEach(x => x.classList.toggle('on', x === b)); go(S.step); });
+ 
++/* ---------- floors of the building (floors.js): switch, add, remove, reorder, duplicate ---------- */
++const FLOOR = { undo: [], ed: {}, timer: 0, key: null };
++function floorSnap() { return { json: JSON.stringify({ floors: S.floors, floorId: S.floorId, floor: { ...S.floor, trace: { ...S.floor.trace, img: null } }, zones: S.zones, profile: S.profile, arch: S.arch, layoutRot: S.layoutRot, plan: PLAN && PLAN.edited ? PLAN : null }), img: S.floor.trace.img }; }
++function floorBack(s) {
++  const { plan, ...d } = JSON.parse(s.json); d.floor.trace.img = s.img;
++  ['floors', 'floorId', 'arch', 'layoutRot'].forEach(k => { if (!(k in d)) delete S[k]; }); Object.assign(S, d); PLAN = plan;
++}
++function floorShow() { ED.sel = null; ED.bsel = ED.dsel = null; FS.sel = null; FS.undo = []; view.plan = null; go(S.step); }
++/* Run floor ops in order; all of them or none. Throws with the reason. */
++function floorRun(ops) {
++  const snap = floorSnap(), from = activeFloor(S).id, sig = planSig(), undo = ED.undo; let live = PLAN && PLAN.sig === sig ? PLAN : null, moved = false; const done = [];
++  for (const op of ops) {
++    let r; try { r = floorApply(S, op, live); } catch (e) { r = { ok: false, errors: [e.message] }; }
++    if (!r.ok) { floorBack(snap); throw new Error(r.errors.join(' ')); }
++    if (r.switched) { live = r.plan; moved = true; }
++    done.push(r.result);
++  }
++  if (ops.some(o => o.op !== 'select_floor')) { FLOOR.undo.push(snap); if (FLOOR.undo.length > 20) FLOOR.undo.shift(); }
++  PLAN = live && (live.edited || (!moved && !ops.some(o => o.op === 'remove_floor'))) ? live : null; if (PLAN) PLAN.sig = planSig();
++  if (moved) { FLOOR.ed[from] = { sig, undo }; const e = FLOOR.ed[activeFloor(S).id]; ED.undo = PLAN && e && e.sig === PLAN.sig ? e.undo : []; }
++  floorShow(); return done;
++}
++function floorUndo() { const s = FLOOR.undo.pop(); if (!s) { toast('Nothing to undo in the list of floors.'); return false; } floorBack(s); ED.undo = []; FLOOR.ed = {}; floorShow(); return true; }
++const floorTry = (...ops) => { try { floorRun(ops); } catch (e) { toast(e.message); } };
++/* setback, parapet, pergola and MEP zone of the open floor; kept in S.arch, so they are saved and signed with its layout */
++function floorSet(part, patch) {
++  S.arch = { ...(S.arch || {}), [part]: { ...((S.arch || {})[part] || {}), ...patch } };
++  if (PLAN && PLAN.edited) { floorTag(PLAN, { arch: S.arch, floorKind: activeFloor(S).kind }); PLAN.sig = planSig(); if ('pergola' in patch || 'mep' in patch) toast('Use Regenerate to add or take away a zone on the layout you edited.'); }
++  else PLAN = null;
++  view.plan = null; go(S.step);
++}
++function renderFloors() {
++  const l = floorList(S), a = activeFloor(S), i = l.indexOf(a), x = S.arch || {}, terrace = a.kind === 'terrace';
++  $('#floorTabs').innerHTML = l.map(f => `<button class="btn sm${f === a ? ' on' : ''}" data-floor="${esc(f.id)}" aria-pressed="${f === a}" title="${esc(FLOOR_KINDS[f.kind])}">${esc(f.name)}</button>`).join('');
++  $('#floorName').value = a.name; $('#floorDel').disabled = l.length < 2; $('#floorDown').disabled = i <= 0; $('#floorUp').disabled = i >= l.length - 1; $('#floorUndo').disabled = !FLOOR.undo.length;
++  const s = x.site || {}, t = x.terrace || {}, nf = (id, label, v) => `<label>${label} (${uL()})<input type="number" step="0.1" min="0" id="${id}" value="${r1(toU(v))}"></label>`;
++  $('#floorOpts').innerHTML = a.kind === 'ground' ? nf('flSetback', 'Setback', flNum(s.setback, 3, 0, 30)) + nf('flGate', 'Gate width', flNum(s.gate, 4, 1, 12))
++    : terrace ? `<label>Edge<select id="flRail"><option value="parapet">Parapet</option><option value="railing"${t.rail === 'railing' ? ' selected' : ''}>Railing</option></select></label>` + nf('flRailH', 'Height', flNum(t.railH, 1.1, 0.3, 3)) + `<label><input type="checkbox" id="flPergola"${t.pergola !== false ? ' checked' : ''}> Shaded pergola</label><label><input type="checkbox" id="flMep"${t.mep !== false ? ' checked' : ''}> MEP zone</label><span class="hint" style="margin:0">Steps 2 to 4 do not affect a terrace.</span>` : '';
++  const oc = $('#optCard'); if (oc) oc.style.display = terrace ? 'none' : '';
++  if (l.length < 2) $('#floorCheck').innerHTML = '';
++}
++/* Stairs and lifts line up, every floor can be reached: worked out just after the layout is drawn, so the page stays quick */
++function floorCheckSoon() { clearTimeout(FLOOR.timer); if (floorList(S).length > 1) FLOOR.timer = setTimeout(floorCheckNow, 120); }
++function floorCheckNow() {
++  if (S.step !== 5 || !PLAN || floorList(S).length < 2) return;
++  let r; try { r = floorStackReport(floorPlans(S, PLAN)); } catch (e) { $('#floorCheck').textContent = 'The floors could not be checked: ' + e.message; return; }
++  const li = (l, c) => l.slice(0, 6).map(e => `<div class="${c}">${esc(e.msg)}</div>`).join('') + (l.length > 6 ? `<div>and ${l.length - 6} more</div>` : '');
++  $('#floorCheck').innerHTML = (r.ok ? `<span class="pill ok">Floors connected</span> Stairs and lifts line up on all ${r.floors.length} floors, and every area can be reached from the ground entrance.` : `<span class="pill bad">${r.errors.length} issue${r.errors.length > 1 ? 's' : ''} between floors</span>` + li(r.errors, 'bad'))
++    + (r.warnings.length ? `<details><summary>${r.warnings.length} note${r.warnings.length > 1 ? 's' : ''}</summary>${li(r.warnings, '')}</details>` : '');
++}
++$('#floorTabs').addEventListener('click', e => { const b = e.target.closest('[data-floor]'); if (b) floorTry({ op: 'select_floor', id: b.dataset.floor }); });
++$('#floorAdd').onclick = () => floorTry({ op: 'add_floor', kind: $('#floorKind').value });
++$('#floorDup').onclick = () => floorTry({ op: 'duplicate_floor' });
++$('#floorUp').onclick = () => floorTry({ op: 'move_floor', direction: 'up' }); $('#floorDown').onclick = () => floorTry({ op: 'move_floor', direction: 'down' });
++$('#floorDel').onclick = () => { const n = activeFloor(S).name; try { floorRun([{ op: 'remove_floor' }]); toast(`${n} removed. Undo in the floor bar brings it back.`); } catch (e) { toast(e.message); } };
++$('#floorUndo').onclick = floorUndo; $('#floorName').onchange = e => floorTry({ op: 'rename_floor', name: e.target.value });
++$('#floorOpts').addEventListener('change', e => { const t = e.target, v = fromU(num(t.value)); ({ flSetback: () => floorSet('site', { setback: v }), flGate: () => floorSet('site', { gate: v }), flRail: () => floorSet('terrace', { rail: t.value }), flRailH: () => floorSet('terrace', { railH: v }), flPergola: () => floorSet('terrace', { pergola: t.checked }), flMep: () => floorSet('terrace', { mep: t.checked }) }[t.id] || (() => {}))(); });
++
+ function invalidate() { PLAN = null; }
+ function init() {
+@@ -1406,5 +1470,5 @@
+   view.floor = view.plan = null;
+ }
+-init(); go(1);
++floorsInit(S); init(); go(1);
+ 
+ 
+@@ -1414,5 +1478,7 @@
+ function optKey() {   // everything that shapes a layout except the chosen variant
+   const a = { ...(S.arch || {}) }; delete a.variant; delete a.sprinklered; delete a.entrances;
+-  return JSON.stringify([{ ...S.floor, trace: { ...S.floor.trace, img: null } }, S.profile, S.zones, a, S.layoutRot || 0, S.matrix ? S.matrix.rev : 0]);
++  const k = [{ ...S.floor, trace: { ...S.floor.trace, img: null } }, S.profile, S.zones, a, S.layoutRot || 0, S.matrix ? S.matrix.rev : 0];
++  if (S.floors) k.push(activeFloor(S).id, activeFloor(S).kind, activeFloor(S).id === floorAnchor(S).id ? 0 : floorCores(S));
++  return JSON.stringify(k);
+ }
+ function optCurrent() { return S.arch && S.arch.enabled === false ? null : ((S.arch && S.arch.variant) || 'balanced'); }
+@@ -1445,4 +1511,5 @@
+ function renderOptions(tilesOnly) {
+   const grid = $('#optGrid'); if (!grid || typeof LAYOUT_VARIANTS === 'undefined' || typeof OPTION_VARIANTS === 'undefined') return;
++  if (activeFloor(S).kind === 'terrace') return;             // a terrace has no layout options
+   const key = optKey(), cur = optCurrent();
+   if (OPT.key !== key) { OPT.key = key; OPT.plans = {}; OPT.sum = {}; OPT.arm = null; }
+--- a/assistant.js
++++ b/assistant.js
+@@ -16,4 +16,5 @@
+   return {
+     current_step: ['', 'Floor plate', 'Workspace profile', 'Areas', 'Program', 'Layout'][S.step],
++    building: { open_floor: activeFloor(S).id, floors: floorList(S).map((f, i, l) => ({ id: f.id, name: f.name, kind: f.kind, level: i - Math.max(0, l.findIndex(x => x.kind === 'ground')) })) },
+     display_units: S.unit === 'ft' ? 'feet' : 'metres',
+     floor: { width_m: r2(fo.w), depth_m: r2(fo.h), gross_m2: Math.round(st.gross), usable_m2: Math.round(st.usable) },
+@@ -69,4 +70,5 @@
+ - Entrance: set_entrance_style and move_entrance change the main entrance of the layout in use. Walls are N (top), S (bottom), W (left), E (right) of the drawing; offset is metres from the left or top end of that wall to the door centre. This solves the layout again unless the user has manual edits, which are kept. select_variant_1_to_10 picks a layout option by number. ensure_hall_access opens a second way into a hall or a boxed-in room.
+ - set_layout_options switches the layout variant (${OPTION_VARIANTS.join(', ')}, legacy) or the code preset (lenient, nbc-business, nbc-residential, off); that rebuilds the layout and resets manual edits — say so. compare_layout_variants reports metrics for each variant without changing anything.
++- Floors: "building" lists them from the lowest up. Everything else in the state describes the open floor, and edits apply to it; use apply_patch select_floor first to work on another one, then get_state. The outline, columns and the stairs, lifts and washrooms are shared by all floors.
+ 
+ Current state (JSON):
+@@ -228,5 +230,5 @@
+   {
+     name: 'apply_patch',
+-    description: 'Apply validated architectural edits, in order. Ops: {op:"widen_corridor", corridor:id, width:m} · {op:"flip_door", door:id, mode:"swing"|"hinge"} · {op:"shift_zone", zone:area id, dx:m, dy:m} · {op:"add_balcony", edge:outline edge, from:m, len:m, depth:m, kind:"balcony"|"terrace", rail:"railing"|"parapet"} · {op:"remove_balcony", id} · {op:"set_door", door:id, wallEdge?:"N"|"E"|"S"|"W", positionOffset?:m, width?:m, hingeSide?:"left"|"right", swingDirection?:"inward"|"outward", swingAngle?:deg, openingType?:"single_swing"|"double_swing"|"sliding"|"pocket"|"fire_exit"|"cased_opening", isLocked?:bool} · {op:"flip_door_swing", door:id} · {op:"cycle_door_hinge", door:id} · {op:"ensure_hall_access", zone?:area id} · {op:"set_entrance_style", style?, width?:m, depth?:m, swing?:"inward"|"outward", hinge?, locked?:bool} · {op:"move_entrance", side?:"N"|"E"|"S"|"W", offset?:m} · {op:"reset_entrance"} · {op:"select_variant_1_to_10", variant:1-10}. The engine checks each op; if any breaks a hard rule the whole batch is undone and the reasons are returned. Send balcony ops, entrance/variant ops and layout ops in separate calls.',
++    description: 'Apply validated architectural edits, in order. Ops: {op:"widen_corridor", corridor:id, width:m} · {op:"flip_door", door:id, mode:"swing"|"hinge"} · {op:"shift_zone", zone:area id, dx:m, dy:m} · {op:"add_balcony", edge:outline edge, from:m, len:m, depth:m, kind:"balcony"|"terrace", rail:"railing"|"parapet"} · {op:"remove_balcony", id} · {op:"set_door", door:id, wallEdge?:"N"|"E"|"S"|"W", positionOffset?:m, width?:m, hingeSide?:"left"|"right", swingDirection?:"inward"|"outward", swingAngle?:deg, openingType?:"single_swing"|"double_swing"|"sliding"|"pocket"|"fire_exit"|"cased_opening", isLocked?:bool} · {op:"flip_door_swing", door:id} · {op:"cycle_door_hinge", door:id} · {op:"ensure_hall_access", zone?:area id} · {op:"set_entrance_style", style?, width?:m, depth?:m, swing?:"inward"|"outward", hinge?, locked?:bool} · {op:"move_entrance", side?:"N"|"E"|"S"|"W", offset?:m} · {op:"reset_entrance"} · {op:"select_variant_1_to_10", variant:1-10} · {op:"add_floor", kind?:"office"|"ground"|"terrace", name?, after?:floor id} · {op:"remove_floor", id} · {op:"duplicate_floor", id, name?} · {op:"move_floor", id, direction?:"up"|"down", to?:position from 0 at the bottom} · {op:"rename_floor", id, name} · {op:"select_floor", id}. The engine checks each op; if any breaks a hard rule the whole batch is undone and the reasons are returned. Send balcony ops, entrance/variant ops, floor ops and layout ops in separate calls.',
+     inputSchema: { type: 'object', properties: { ops: { type: 'array', items: { type: 'object' } } }, required: ['ops'] },
+     execute: inp => {
+@@ -234,4 +236,10 @@
+       if (!ops.length) throw new Error('ops must be a non-empty list');
+       if (typeof archApplyPatch !== 'function') throw new Error('The architectural engine is not loaded.');
++      const fl = ops.filter(o => FLOOR_OPS.has(o.op));
++      if (fl.length) {
++        if (fl.length !== ops.length) throw new Error('Send floor ops and other ops in separate calls.');
++        let res; try { res = floorRun(ops); } catch (e) { throw new Error('Rejected: ' + e.message); }
++        return { applied: ops.map(o => o.op), result: res[res.length - 1], open_floor: activeFloor(S).id };
++      }
+       const bal = ops.filter(o => /balcony/.test(o.op || ''));
+       if (bal.length && bal.length !== ops.length) throw new Error('Send balcony ops and layout ops in separate calls.');
+@@ -284,8 +292,9 @@
+   {
+     name: 'undo',
+-    description: 'Undo the last change. scope "layout" undoes Step 5 edits, "floor" undoes floor-plate (exclusion/column) edits.',
+-    inputSchema: { type: 'object', properties: { scope: { type: 'string', enum: ['layout', 'floor'] }, steps: { type: 'integer' } }, required: ['scope'] },
++    description: 'Undo the last change. scope "layout" undoes Step 5 edits, "floor" undoes floor-plate (exclusion/column) edits, "building" undoes changes to the list of floors.',
++    inputSchema: { type: 'object', properties: { scope: { type: 'string', enum: ['layout', 'floor', 'building'] }, steps: { type: 'integer' } }, required: ['scope'] },
+     execute: inp => {
+       const n = clamp(Math.round(Number(inp.steps) || 1), 1, 10);
++      if (inp.scope === 'building') { let k = 0; while (k < n && floorUndo()) k++; if (!k) throw new Error('Nothing to undo in the list of floors.'); return { undone: k }; }
+       for (let k = 0; k < n; k++) inp.scope === 'floor' ? fUndo() : edUndo();
+       aiShow(inp.scope === 'floor' ? 'floor' : 'layout'); return { undone: n };
+--- a/export.js
++++ b/export.js
+@@ -11,5 +11,6 @@
+ 
+ /* ---------------- PDF ---------------- */
+-function exportPDF(plan, S) {
++/* floors: every floor of the building ({ id, name, kind, plan }); adds a layout sheet and a BOQ per floor and a sheet with the checks between them */
++function exportPDF(plan, S, floors) {
+   const OT = v => (v === ((S.arch && S.arch.variant) || 'balanced') && plan.arch && plan.arch.cfg && plan.arch.cfg.variant === v) ? plan : OPT.plans[v];
+   const { jsPDF } = window.jspdf;
+@@ -20,13 +21,23 @@
+ 
+   // ---- Sheet 1: layout (A3 landscape) ----
++  const layoutSheet = (plan, S) => {
++  const pr = plan.prog, P = pr.P, b = plan.bb, fb = plan.floorKind ? floorBox(plan) : b;
+   const PW = 420, PH = 297, M = 12, TB = 95;            // title block width
+   const areaW = PW - 2 * M - TB - 6, areaH = PH - 2 * M - 14;
+   const scales = [50, 75, 100, 125, 150, 200, 250, 300, 400, 500, 750, 1000, 1500, 2000];
+-  const scale = scales.find(s => b.w * 1000 / s <= areaW && b.h * 1000 / s <= areaH) || 2000;
++  const scale = scales.find(s => fb.w * 1000 / s <= areaW && fb.h * 1000 / s <= areaH) || 2000;
+   const k = 1000 / scale;                                // mm per metre
+-  const ox = M + (areaW - b.w * k) / 2 - b.x * k, oy = M + 4 + (areaH - b.h * k) / 2 - b.y * k;
++  const ox = M + (areaW - fb.w * k) / 2 - fb.x * k, oy = M + 4 + (areaH - fb.h * k) / 2 - fb.y * k;
+   const X = x => ox + x * k, Y = y => oy + y * k;
+ 
+   doc.setLineWidth(0.5); doc.setDrawColor(27, 36, 48); doc.rect(M - 4, M - 4, PW - 2 * M + 8, PH - 2 * M + 8);
++  const shapes = plan.floorKind ? floorShapes(plan) : [], drawShapes = l => l.forEach(s => {   // site, parapet, bulkhead, pergola
++    if (s.text != null) { doc.setFont('helvetica', 'bold'); doc.setFontSize(clamp(s.size * k * 2.4, 4.5, 8)); doc.setTextColor(...hexRGB(s.color)); doc.text(ascii(s.text), X(s.at[0]), Y(s.at[1]), { align: 'center', baseline: 'middle', angle: s.rot ? 90 : 0 }); return; }
++    doc.setDrawColor(...hexRGB(s.color)); doc.setLineWidth(Math.max(0.15, s.w * k)); if (s.dash) doc.setLineDashPattern([1.4, 0.8], 0);
++    if (s.fill) { doc.setFillColor(...hexRGB(s.fill)); const r = bbox(s.pts); doc.rect(X(r.x), Y(r.y), r.w * k, r.h * k, 'FD'); }
++    else for (let i = 0; i + (s.closed ? 0 : 1) < s.pts.length; i++) { const q = s.pts[(i + 1) % s.pts.length]; doc.line(X(s.pts[i][0]), Y(s.pts[i][1]), X(q[0]), Y(q[1])); }
++    doc.setLineDashPattern([], 0);
++  });
++  drawShapes(shapes.filter(s => s.fill));
+   // corridors
+   doc.setFillColor(244, 245, 247);
+@@ -92,4 +103,5 @@
+   doc.setDrawColor(27, 36, 48); doc.setLineWidth(0.9);
+   plan.pts.forEach((p, i) => { const q = plan.pts[(i + 1) % plan.pts.length]; doc.line(X(p[0]), Y(p[1]), X(q[0]), Y(q[1])); });
++  drawShapes(shapes.filter(s => !s.fill));
+   // entrance: the foyer walls and the opening in the outline are drawn over it
+   if (AR) {
+@@ -114,5 +126,5 @@
+   });
+   // entrance
+-  const e = AR ? entranceMark(plan, 3 / k) : plan.ent; doc.setFillColor(31, 95, 191); doc.circle(X(e[0]), Y(e[1]), 3, 'F'); doc.setTextColor(255, 255, 255); doc.setFont('helvetica', 'bold'); doc.setFontSize(8); doc.text('E', X(e[0]), Y(e[1]), { align: 'center', baseline: 'middle' });
++  if (plan.floorKind !== 'terrace') { const e = AR ? entranceMark(plan, 3 / k) : plan.ent; doc.setFillColor(31, 95, 191); doc.circle(X(e[0]), Y(e[1]), 3, 'F'); doc.setTextColor(255, 255, 255); doc.setFont('helvetica', 'bold'); doc.setFontSize(8); doc.text('E', X(e[0]), Y(e[1]), { align: 'center', baseline: 'middle' }); }
+   // overall dimensions
+   doc.setTextColor(94, 107, 122); doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setDrawColor(94, 107, 122); doc.setLineWidth(0.15);
+@@ -160,4 +172,8 @@
+   doc.setFontSize(7); doc.setTextColor(94, 107, 122);
+   doc.text(doc.splitTextToSize('Solid outline = enclosed room. Dashed outline = open zone. Verify against site survey, fire egress and local codes.', TB - 4), tx, PH - M - 6);
++  };
++  const multi = floors && floors.length > 1, named = f => ({ ...S, project: { ...S.project, name: `${S.project.name || 'Workspace'} - ${f.name}` } });
++  if (multi) floors.forEach((f, i) => { if (i) doc.addPage('a3', 'landscape'); layoutSheet(f.plan, { ...named(f), profile: { ...S.profile, ...flPeopleOf(S, floorList(S).find(x => x.id === f.id)) } }); }); else layoutSheet(plan, S);
++  const AR = plan.arch, open = multi ? floors.find(f => f.plan === plan) : null;
+ 
+   // ---- Sheet 2: summary & benchmarks (A4 portrait) ----
+@@ -165,5 +181,14 @@
+   const head = (t, sub) => { doc.setFont('helvetica', 'bold'); doc.setFontSize(16); doc.setTextColor(27, 36, 48); doc.text(t, 14, 18); doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(94, 107, 122); doc.text(ascii(sub), 14, 24); };
+   const th = { fillColor: [31, 95, 191], textColor: 255, fontStyle: 'bold' };
+-  head('Workspace Planning Summary', `${S.project.name}  |  ${dateStr}`);
++  if (multi) {
++    const r = floorStackReport(floors);
++    head('Floors of the Building', `${S.project.name}  |  ${dateStr}`);
++    doc.autoTable({ startY: 30, head: [['Level', 'Floor', 'Kind', 'Desks', 'Rooms', 'Stairs / lifts reached', 'Issues']], headStyles: th, styles: { fontSize: 9 }, body: floors.map((f, i) => [f.level, ascii(f.name), FLOOR_KINDS[f.kind], f.plan.desksPlaced, f.plan.zones.filter(z => z.enclosed).length, `${r.floors[i].stairs} / ${r.floors[i].lifts}`, r.errors.filter(e => e.floor === f.id).length]) });
++    doc.setFont('helvetica', 'bold'); doc.setFontSize(12); doc.setTextColor(27, 36, 48); doc.text('Checks between floors', 14, doc.lastAutoTable.finalY + 12);
++    const rows = [...r.errors.map(e => ['Error', ascii(e.msg)]), ...r.warnings.map(e => ['Note', ascii(e.msg)])];
++    doc.autoTable({ startY: doc.lastAutoTable.finalY + 16, head: [['Severity', 'Detail']], headStyles: th, styles: { fontSize: 8 }, columnStyles: { 0: { cellWidth: 20 } }, body: rows.length ? rows : [['OK', 'Stairs and lifts line up and every floor is reached from the ground entrance.']] });
++    doc.addPage('a4', 'portrait');
++  }
++  head('Workspace Planning Summary', `${S.project.name}${open ? ' - ' + open.name : ''}  |  ${dateStr}`);
+   const bm = BENCH.find(x => x.id === S.profile.region);
+   const status = pr.densityProg < bm.lo ? 'Denser than benchmark' : pr.densityProg > bm.hi ? 'More generous than benchmark' : 'Within benchmark';
+@@ -216,6 +241,6 @@
+   // ---- Sheet 4+: furniture BOQ ----
+   doc.addPage('a4', 'portrait');
+-  head('Furniture Bill of Quantities', 'Counted from the generated layout; product lines mapped from the requirements matrix');
+-  const items = boq(plan), rows = [];
++  head(`Furniture Bill of Quantities${open ? ' - ' + ascii(open.name) : ''}`, 'Counted from the generated layout; product lines mapped from the requirements matrix');
++  const items = boq(plan), boqRows = items => { const rows = [];
+   let cur = '';
+   items.forEach(i => {
+@@ -223,4 +248,5 @@
+     rows.push([ascii(i.name), `${i.dims} mm`, { content: i.qty, styles: { halign: 'right' } }]);
+   });
++  return rows; }, rows = boqRows(items);
+   doc.autoTable({ startY: 30, head: [['Product', 'Nominal size', 'Qty']], headStyles: th, styles: { fontSize: 8.5 }, body: rows });
+   doc.setFont('helvetica', 'bold'); doc.setFontSize(12); doc.setTextColor(27, 36, 48);
+@@ -231,4 +257,9 @@
+     body: ZONES.filter(z => used.includes(z.id)).map(z => [ascii(`${z.id} ${z.name}`), ascii(z.prod.map(p => '- ' + p).join('\n')), ascii(z.spec)]) });
+ 
++  if (multi) floors.filter(f => f !== open).forEach(f => {
++    const l = boq(f.plan); if (!l.length) return; doc.addPage('a4', 'portrait'); head(`Furniture Bill of Quantities - ${ascii(f.name)}`, 'Counted from the generated layout of this floor');
++    doc.autoTable({ startY: 30, head: [['Product', 'Nominal size', 'Qty']], headStyles: th, styles: { fontSize: 8.5 }, body: boqRows(l) });
++  });
++
+   // ---- Architectural checks & metrics (when the architectural layer ran) ----
+   if (AR && AR.diag && AR.metrics) {
+@@ -310,4 +341,5 @@
+   } else if (AR) [['ENTRANCE', 5], ['DOORS', 2], ['WINDOWS', 4], ['BALCONY', 3], ['CIRCULATION', 9], ['DIMENSIONS', 1]].forEach(([n, c]) => layers.set(n, c));
+ 
++  if (plan.floorKind) floorShapes(plan).forEach(s => { if (!layers.has(s.layer)) layers.set(s.layer, { SITE: 32, PARAPET: 3, BULKHEAD: 7, PERGOLA: 30 }[s.layer]); });
+   add(0, 'SECTION', 2, 'HEADER', 9, '$ACADVER', 1, 'AC1009', 9, '$INSUNITS', 70, 4, 9, '$EXTMIN', 10, X(b.x), 20, '0.0', 9, '$EXTMAX', 10, X(b.x + b.w), 20, mm(b.h), 0, 'ENDSEC');
+   add(0, 'SECTION', 2, 'TABLES');
+@@ -365,5 +397,6 @@
+     });
+   });
+-  const e = AR ? entranceMark(plan, 0.5) : plan.ent, EL = AR ? 'ENTRANCE' : 'A-ANNO-TEXT'; circle(EL, e[0], e[1], 0.5); text(EL, e[0], e[1], 0.4, 'E');
++  if (plan.floorKind !== 'terrace') { const e = AR ? entranceMark(plan, 0.5) : plan.ent, EL = AR ? 'ENTRANCE' : 'A-ANNO-TEXT'; circle(EL, e[0], e[1], 0.5); text(EL, e[0], e[1], 0.4, 'E'); }
++  if (plan.floorKind) floorShapes(plan).forEach(s => s.text != null ? text(s.layer, s.at[0], s.at[1], s.size, s.text, s.rot ? 90 : 0) : poly(s.layer, s.pts, s.closed));
+   text('A-ANNO-TEXT', b.x, b.y - 1.5, 0.6, `${S.project.name} - Workspace planning layout - ${plan.prog.P.hc} people - ${plan.desksPlaced} desks`);
+   // ---- architectural layers ----
+@@ -457,8 +490,46 @@
+   });
+   const er = Math.max(b.w, b.h) / 60, en = AR ? entranceMark(plan, er) : plan.ent, mark = `<circle cx="${x3(en[0])}" cy="${x3(en[1])}" r="${x3(er)}" fill="#1F5FBF"/><text x="${x3(en[0])}" y="${x3(en[1])}" font-size="${x3(er * 1.1)}" fill="#fff" text-anchor="middle" dominant-baseline="central" font-weight="700">E</text>`;
+-  if (AR) entr += mark; else labels += mark;
++  if (plan.floorKind !== 'terrace') { if (AR) entr += mark; else labels += mark; }
++  const extra = plan.floorKind ? [...new Set(floorShapes(plan).map(s => s.layer))].map(n => L(n, floorSVG(plan, n))).join('') : '';
+   return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" viewBox="${vb.map(x3).join(' ')}" width="${x3(vb[2] * 20)}" height="${x3(vb[3] * 20)}" font-family="Arial, sans-serif">`
+     + L('ZONES', zones) + L('CIRCULATION', circ) + L('BALCONY', bal) + L('FURNITURE', furn) + L('CORES', cores) + L('COLUMNS', cols)
+-    + L('WALLS', walls) + L('WINDOWS', win) + (AR ? L('ENTRANCE', entr) : '') + L('DOORS', doors) + L('DIMENSIONS', dims) + L('LABELS', labels) + '</svg>';
++    + L('WALLS', walls) + L('WINDOWS', win) + (AR ? L('ENTRANCE', entr) : '') + L('DOORS', doors) + L('DIMENSIONS', dims) + L('LABELS', labels) + extra + '</svg>';
++}
++
++/* ---------------- All floors in one file: each floor keeps its own set of layers ---------------- */
++/* Floors stand side by side from the lowest to the highest; dx is the shift of each one to the right */
++function floorOffsets(floors) {
++  let x = 0; return floors.map((f, i) => { const b = floorBox(f.plan); if (!i) { x = b.x + b.w + 8; return 0; } const dx = arR2(x - b.x); x = dx + b.x + b.w + 8; return dx; });
++}
++/* layer prefix from the floor id: R12 allows A-Z 0-9 $ - _ and 31 characters */
++function floorPrefixes(floors) {
++  const used = new Set(); return floors.map(f => { const b = f.id.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 10) || 'FLOOR'; let p = b, n = 2; while (used.has(p)) p = b.slice(0, 8) + n++; used.add(p); return p + '_'; });
++}
++const floorNamed = (S, f) => ({ ...S, project: { ...S.project, name: `${S.project.name || 'Workspace'} - ${f.name}` } });
++function exportDXFFloors(floors, S, opts) {
++  const pre = floorPrefixes(floors), dx = floorOffsets(floors), layers = [], ents = []; let head = null, x0 = Infinity, x1 = -Infinity, y1 = 0;
++  floors.forEach((f, i) => {
++    const t = exportDXF(f.plan, floorNamed(S, f), opts).split('\r\n'), g = []; for (let k = 0; k + 1 < t.length; k += 2) g.push([t[k], t[k + 1]]);
++    const is = (a, c, v) => a && a[0] === c && a[1] === v, en = g.findIndex((a, k) => is(a, '0', 'SECTION') && is(g[k + 1], '2', 'ENTITIES')), la = g.findIndex((a, k) => is(a, '0', 'TABLE') && is(g[k + 1], '2', 'LAYER')), le = g.findIndex((a, k) => k > la && is(a, '0', 'ENDTAB'));
++    g.slice(la + 3, le).forEach(([c, v]) => layers.push([c, c === '2' ? pre[i] + v : v]));
++    let type = ''; g.slice(en + 2, g.length - 2).forEach(([c, v]) => { if (c === '0') type = v; ents.push([c, c === '8' ? pre[i] + v : (c === '10' || c === '11') && type !== 'POLYLINE' ? (+v + dx[i] * 1000).toFixed(1) : v]); });
++    const b = f.plan.bb; x0 = Math.min(x0, b.x + dx[i]); x1 = Math.max(x1, b.x + b.w + dx[i]); y1 = Math.max(y1, b.h);
++    if (!head) head = { a: g.slice(0, la + 2), b: g.slice(le, en + 2) };
++  });
++  const ext = (k, v) => { const i = head.a.findIndex(a => a[1] === k); head.a[i + 1] = ['10', (v[0] * 1000).toFixed(1)]; head.a[i + 2] = ['20', (v[1] * 1000).toFixed(1)]; };
++  ext('$EXTMIN', [x0, 0]); ext('$EXTMAX', [x1, y1]);
++  return [...head.a, ['70', String(layers.filter(a => a[0] === '0').length)], ...layers, ...head.b, ...ents, ['0', 'ENDSEC'], ['0', 'EOF']].map(a => a.join('\r\n')).join('\r\n');
++}
++function exportSVGFloors(floors, S) {
++  const dx = floorOffsets(floors), e = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])), bs = floors.map((f, i) => { const b = floorBox(f.plan); return { ...b, x: b.x + dx[i] }; }), u = unionBox(bs), vb = [u.x - 3.5, u.y - 5.5, u.w + 7, u.h + 9].map(arR3), ids = floorPrefixes(floors);
++  const body = floors.map((f, i) => {
++    const t = exportSVGLayered(f.plan, S), inner = t.slice(t.indexOf('>') + 1, t.lastIndexOf('</svg>')).replace(/<g id="([A-Z]+)" inkscape:groupmode/g, (_, n) => `<g id="${ids[i]}${n}" inkscape:groupmode`), b = floorBox(f.plan);
++    return `<g id="FLOOR_${ids[i].slice(0, -1)}" inkscape:groupmode="layer" inkscape:label="${e(f.name)}" transform="translate(${arR3(dx[i])} 0)"><text x="${arR3(b.x)}" y="${arR3(b.y - 2.6)}" font-size="1.2" font-weight="700" fill="#1B2430">${e(f.name)}</text>${inner}</g>`;
++  }).join('');
++  return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" viewBox="${vb.join(' ')}" width="${arR3(vb[2] * 20)}" height="${arR3(vb[3] * 20)}" font-family="Arial, sans-serif">${body}</svg>`;
++}
++function exportCSVFloors(floors) {                           // the single-floor columns with the floor in front
++  const q = s => `"${String(s).replace(/"/g, '""')}"`;
++  return '\ufeff' + floors.flatMap((f, i) => exportCSV(f.plan).slice(1).split('\r\n').slice(i ? 1 : 0).map((l, k) => q(!i && !k ? 'Floor' : f.name) + ',' + l)).join('\r\n');
+ }
+ 
+--- a/index.html
++++ b/index.html
+@@ -52,4 +52,10 @@
+ nav.steps button.active{background:var(--accent-soft);color:var(--accent);font-weight:600}
+ nav.steps button.active b{background:var(--accent);color:#fff}
++.floor-bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 20px;background:var(--panel);border-bottom:1px solid var(--line)}
++.floor-tabs{display:flex;flex-wrap:wrap;gap:4px;margin-right:8px}
++.floor-name,.floor-opts label{font-size:12.5px;color:var(--muted);display:inline-flex;gap:5px;align-items:center}
++.floor-name input{width:120px}.floor-opts{display:inline-flex;flex-wrap:wrap;gap:10px;align-items:center}.floor-opts input[type=number]{width:62px}
++.floor-name input,.floor-opts input[type=number],.floor-opts select{padding:3px 6px;border:1px solid var(--line);border-radius:6px;background:#fff}
++.floor-check{flex-basis:100%;font-size:12.5px;color:var(--muted)}.floor-check:empty{display:none}.floor-check .bad{color:var(--bad)}
+ main{padding:20px;max-width:1500px;margin:0 auto}
+ section.step{display:none}
+@@ -231,4 +237,18 @@
+   <button data-s="5"><b>5</b>Layout &amp; export</button>
+ </nav>
++<div class="floor-bar" id="floorBar" role="toolbar" aria-label="Floors">
++  <span class="tb-label">Floors</span>
++  <div class="floor-tabs" id="floorTabs"></div>
++  <select id="floorKind" class="btn sm tb-select" aria-label="Kind of floor to add"><option value="office">Office floor</option><option value="ground">Ground floor</option><option value="terrace">Terrace</option></select>
++  <button class="btn sm primary" id="floorAdd">+ Add floor</button>
++  <button class="btn sm" id="floorDup" title="Copy the open floor, with its areas and manual edits">Duplicate</button>
++  <button class="btn sm" id="floorDown" title="Move the open floor one level down">Move down</button>
++  <button class="btn sm" id="floorUp" title="Move the open floor one level up">Move up</button>
++  <button class="btn sm tb-danger" id="floorDel" title="Remove the open floor">× Remove</button>
++  <button class="btn sm" id="floorUndo" title="Undo the last change to the list of floors">Undo</button>
++  <label class="floor-name">Name <input id="floorName" maxlength="60"></label>
++  <span class="floor-opts" id="floorOpts"></span>
++  <div class="floor-check" id="floorCheck"></div>
++</div>
+ 
+ <main>
+@@ -525,4 +545,5 @@
+ <script src="arch.js"></script>
+ <script src="export.js"></script>
++<script src="floors.js"></script>
+ <button class="ai-fab" id="aiFab" title="Ask the AI assistant to change the plan">Ask AI</button>
+ <aside class="ai-panel" id="aiPanel" hidden aria-label="AI layout assistant">
+--- a/tests/verify.js
++++ b/tests/verify.js
+@@ -9,5 +9,5 @@
+ const crypto = require('crypto'), fs = require('fs'), path = require('path');
+ const { load, domStub, ROOT } = require('./harness');
+-const { FIX, FIX_NEW, base, clone, typicalCore } = require('./fixtures');
++const { FIX, FIX_NEW, FIX_FLOORS, base, clone, typicalCore } = require('./fixtures');
+ const BASE = require('./legacy_baseline.json');
+ 
+@@ -16,5 +16,5 @@
+ const SECTIONS = [], section = (name, fn, weight) => SECTIONS.push({ name, fn, weight: weight || 1 });
+ const sha = s => crypto.createHash('sha256').update(s).digest('hex');
+-const ctx = load(['data.js', 'engine.js', 'arch.js', 'export.js']);
++const ctx = load(['data.js', 'engine.js', 'arch.js', 'export.js', 'floors.js']);
+ const G = name => require('vm').runInContext(name, ctx);   // top-level const / let bindings
+ const arPenRect = G('arPenRect'), MATRIX_RULES = G('MATRIX_RULES');
+@@ -550,5 +550,5 @@
+ 
+ /* The page scripts in one context with a stand-in for the page itself: assistant tools, import and undo as the app runs them */
+-const page = () => { const u = load(['data.js', 'engine.js', 'arch.js', 'export.js', 'app.js', 'assistant.js', 'import.js'], { ...domStub(), scrollTo() {}, innerWidth: 1200, innerHeight: 900, addEventListener() {} }); return (code, args) => { u.__a = args; return JSON.parse(vmRun(`JSON.stringify((() => { const a = __a; ${code} })() ?? null)`, u)); }; };
++const page = () => { const u = load(['data.js', 'engine.js', 'arch.js', 'export.js', 'floors.js', 'app.js', 'assistant.js', 'import.js'], { ...domStub(), scrollTo() {}, innerWidth: 1200, innerHeight: 900, addEventListener() {} }); return (code, args) => { u.__a = args; return JSON.parse(vmRun(`JSON.stringify((() => { const a = __a; ${code} })() ?? null)`, u)); }; };
+ const vmRun = (c, u) => require('vm').runInContext(c, u);
+ section('Assistant patch actions', () => {
+@@ -599,4 +599,6 @@
+     let saved = null; const plans = {}; const S = FIX.small_no_core(); S.arch = { variant: 'collab' };
+     const u = load(['data.js', 'engine.js', 'arch.js', 'export.js'], { jspdf: { jsPDF }, download: (n, b) => { saved = b; }, fname: e => 'x.' + e, OPT: { plans } });
++    { const f = FIX_FLOORS.three_floors(), v = load(['data.js', 'engine.js', 'arch.js', 'export.js', 'floors.js'], { jspdf: { jsPDF }, download: (n, b) => { saved = b; }, fname: e => 'x.' + e, OPT: { plans: {} } }), l = v.floorPlans(f, null); let pages = 0; const JP = v.jspdf.jsPDF; v.jspdf = { jsPDF: function (o) { const d = new JP(o), a = d.addPage; d.addPage = function () { pages++; return a.apply(d, arguments); }; return d; } };
++      v.exportPDF(l[1].plan, f); const single = pages; pages = 0; v.exportPDF(l[1].plan, f, l); ok(pages >= single + 4, 'PDF of a building adds a sheet per floor, the floor checks and a BOQ per floor', [single, pages]); }
+     TEN.forEach(v => plans[v] = u.buildPlan({ ...S, arch: { variant: v } })); u.exportPDF(plans.collab, S); const one = saved.size; ok(saved.size > 20000, 'PDF builds with a foyer entrance and ten option thumbnails on two sheets', saved.size); void one;
+   } catch (e) { if (e.code === 'MODULE_NOT_FOUND') console.log('  (skipped: npm i jspdf@2.5.1 jspdf-autotable@3.8.2 to enable)'); else ok(false, 'PDF builds', e.stack.split('\n').slice(0, 3).join(' ')); }
+@@ -614,4 +616,93 @@
+   void run;
+ }, 2);
++
++/* ---------- floors of a building ---------- */
++const near = (a, b) => ['x', 'y', 'w', 'h'].every(k => Math.abs(a[k] - b[k]) < 0.05), vert = cs => cs.filter(c => c.type === 'stair' || c.type === 'lift');
++section('Floors: list, add, remove, reorder, duplicate', () => {
++  const S = ctx.floorsInit(base()), ids = () => S.floors.map(f => f.id).join(), ap = o => ctx.floorApply(S, o, null);
++  ok(ids() === 'ground,floor_1,terrace' && S.floors.map(f => f.kind).join() === 'ground,office,terrace' && S.floorId === 'floor_1', 'a new project has ground, floor_1 and terrace', S.floors);
++  const a = ap({ op: 'add_floor' }); ok(a.ok && ids() === 'ground,floor_1,floor_2,terrace' && S.floorId === 'floor_2' && a.switched, 'a new office floor goes under the terrace and is opened', ids());
++  ok(ap({ op: 'move_floor', id: 'floor_2', direction: 'down' }).ok && ids() === 'ground,floor_2,floor_1,terrace' && G('floorAnchor')(S).id === 'floor_1', 'reorder; the floor that places the stairs stays the same', ids());
++  ok(!ap({ op: 'move_floor', id: 'terrace', direction: 'up' }).ok && !ap({ op: 'move_floor', id: 'ground', direction: 'down' }).ok && !ap({ op: 'move_floor', id: 'ground' }).ok, 'a floor cannot be moved past the ends');
++  S.zones['Z-01'] = { on: true, touched: true, qty: 33 }; S.profile.hc = 77; const d = ap({ op: 'duplicate_floor', id: 'floor_2', name: 'Copy' });
++  ok(d.ok && ids() === 'ground,floor_2,floor_3,floor_1,terrace' && S.zones['Z-01'].qty === 33 && S.profile.hc === 77 && S.floors[2].name === 'Copy', 'a copy has the same areas and headcount', [ids(), S.zones['Z-01'], S.profile.hc]);
++  S.zones['Z-01'].qty = 5; ap({ op: 'select_floor', id: 'floor_2' }); ok(S.zones['Z-01'].qty === 33, 'changing the copy leaves the original alone'); ap({ op: 'select_floor', id: 'floor_1' }); ok(S.profile.hc === 110 && !(S.zones['Z-01'] || {}).qty, 'every floor keeps its own headcount and areas', S.profile.hc);
++  ok(!ap({ op: 'add_floor', kind: 'ground' }).ok && !ap({ op: 'add_floor', kind: 'x' }).ok && !ap({ op: 'remove_floor', id: 'x' }).ok && !ap({ op: 'nope' }).ok, 'a second ground floor and unknown floors, kinds and ops are refused');
++  const r = ap({ op: 'remove_floor', id: 'floor_1' }); ok(r.ok && r.switched && S.floorId === 'floor_3' && G('floorAnchor')(S).id === 'floor_2' && S.floors.filter(f => f.anchor).length === 1, 'removing the open floor opens the one below; another floor takes over the stairs', [S.floorId, ids()]);
++  ['floor_3', 'floor_2', 'terrace'].forEach(id => ap({ op: 'remove_floor', id })); const last = ap({ op: 'remove_floor' });
++  ok(ids() === 'ground' && S.floorId === 'ground' && !last.ok && /at least one/.test(last.errors[0]) && S.floors.length === 1, 'the last floor cannot be removed', last);
++  ok(S.zones['Z-16'].on && S.zones['Z-01'].on === false, 'the ground floor has its own areas', S.zones['Z-16']);
++  ok(new Set(Array.from({ length: 5 }, () => ap({ op: 'add_floor' }).result.id)).size === 5, 'ids are never used twice');
++});
++section('Floors: unusable or partly broken floor data', () => {
++  for (const bad of [undefined, null, [], {}, 'x', [null, 3, []]]) { const S = base(); if (bad !== undefined) S.floors = bad; S.floorId = 'gone'; ctx.floorsNormalize(S); ok(!('floors' in S) && !('floorId' in S) && G('activeFloor')(S).kind === 'office' && G('floorList')(S).length === 1, 'falls back to a single office floor', bad); }
++  const S = base(); S.floors = [{ id: 'a', kind: 'ground' }, { id: 'a', kind: 'ground', name: '  ' }, { id: '<b>', kind: 'spaceship', zones: 5, plan: { zones: 1 }, cores: [1], ent: { side: 'Q' }, people: { hc: 'many', growth: 5 } }, 7]; S.floorId = 'zzz'; ctx.floorsNormalize(S);
++  ok(S.floors.length === 3 && new Set(S.floors.map(f => f.id)).size === 3 && S.floors.map(f => f.kind).join() === 'ground,office,office' && S.floors.every(f => f.name && /^[\w-]+$/.test(f.id)) && S.floorId === 'a', 'ids, kinds and names are repaired', S.floors);
++  ok(!S.floors[2].zones && !S.floors[2].plan && !S.floors[2].cores && !S.floors[2].ent && S.floors[2].people.hc === undefined && S.floors.filter(f => f.anchor).length === 1, 'unusable parts are dropped', S.floors[2]);
++  ok(ctx.buildPlan(S).zones.length > 0 && ctx.floorPlans(S, null).length === 3, 'and the building still builds');
++}, 3);
++section('Floors: a single-floor project is unchanged', () => {
++  for (const k of ['default_office', 'coords_rotated']) {
++    const plain = f => { const p = JSON.parse(JSON.stringify(f)); delete p.created; return JSON.stringify(p); }, S = FIX[k](), p = ctx.buildPlan(S), T = FIX[k](); T.floors = G('defaultFloors')(); T.floorId = 'floor_1'; const q = ctx.buildPlan(T);
++    ok(!('floorKind' in p) && !('floors' in S) && plain(p) === plain(q), `${k}: the office floor of a building is the same layout as the single floor`);
++    ok(ctx.exportDXF(p, S) === ctx.exportDXF(q, T) && ctx.exportCSV(p) === ctx.exportCSV(q) && ctx.exportSVGLayered(p, S) === ctx.exportSVGLayered(q, T), `${k}: and exports the same on its own`);
++    const off = build(FIX[k](), { enabled: false }).p, on = build(T, { enabled: false }).p; ok(sha(JSON.stringify(stripArch(off))) === BASE[k] && sha(JSON.stringify(stripArch(on))) === BASE[k], `${k}: legacy_baseline.json still matches, with and without floors`);
++  }
++  const run = page(), r = run(`Object.assign(S, a); delete S.floors; delete S.floorId; floorsNormalize(S); PLAN = null; go(5); const s = planSig(), n = floorList(S).length; PLAN.edited = true; PLAN.zones[0].label = 'Mine'; floorRun([{ op: 'add_floor', kind: 'terrace' }]); const kind = PLAN.floorKind; floorRun([{ op: 'select_floor', id: 'floor_1' }]); return [n, s === planSig(), PLAN.sig === s, PLAN.zones[0].label, kind];`, FIX.default_office());
++  ok(r[0] === 1 && r[1] && r[2] && r[3] === 'Mine' && r[4] === 'terrace', 'a legacy project can grow floors; its signature and manual edits stay', r);
++}, 8);
++for (const [k, f] of Object.entries(FIX_FLOORS)) section(`Building ${k}: ground, office floor, terrace`, () => {
++  const S = f(), l = ctx.floorPlans(S, null), r = ctx.floorStackReport(l), [g, o, t] = l.map(x => x.plan);
++  ok(r.ok, 'stairs line up and every area on every floor is reached on foot from the ground entrance', r.errors); ok(l.map(x => x.level).join() === '0,1,2', 'levels');
++  // shared circulation, compared directly
++  const cs = l.map(x => vert(ctx.flUnturned(x.plan))); ok(cs[0].length > 0 && cs.every(c => c.length === cs[1].length && c.every((q, i) => q.type === cs[1][i].type && near(q, cs[1][i]))), 'the same stairs and lifts at the same place on all floors', cs);
++  ok(r.shafts.every(s => s.floors.length === 3) && r.floors.every(x => x.reached && x.stairs === cs[0].filter(c => c.type === 'stair').length), 'every stair is reached on every floor', r.floors);
++  // ground
++  const has = (p, id) => p.zones.filter(z => z.zid === id && z.rect.w * z.rect.h > 3).length, d = g.arch.doors.find(x => x.kind === 'entry'), s = ctx.floorSite(g), E = g.arch.entrance;
++  ok(has(g, 'Z-16') === 1 && has(g, 'Z-17') === 1 && has(g, 'Z-18') === 1 && !has(g, 'Z-01'), 'ground: reception, waiting and security, no open office');
++  ok(d && d.threshold > 0 && g.arch.diag.counts.errors === 0, 'ground: main entry with a threshold, no hard errors', g.arch.diag.errors);
++  ok(s.setback === 3 && s.boundary.every(q => !ctx.pip(q, g.pts)) && Math.abs(s.gate.width - 4) < 1e-6 && s.clear >= 3 - 1e-6 && Math.abs(((s.gate.a[0] + s.gate.b[0]) / 2 - E.at[0]) * E.n[1] + ((s.gate.a[1] + s.gate.b[1]) / 2 - E.at[1]) * E.n[0]) < 2.5, 'ground: the gate stands on the setback line in front of the entrance', s);
++  // office
++  const real = o.zones.filter(z => z.zid !== 'SPARE'), keep = ctx.arKeepouts(o.arch.doors); ok(!('floorKind' in o) && has(o, 'Z-08') && has(o, 'Z-05') && has(o, 'Z-01') && o.corridors.length && o.corridors.every(c => c.clear >= 0.9 - 1e-6) && !real.some(z => arPenOf(z, keep)), 'office: desks, cabins and meeting rooms, clear corridors and door swings');
++  // terrace
++  const deck = t.zones.filter(z => z.role === 'deck'), sum = deck.reduce((n, z) => n + z.rect.w * z.rect.h, 0); ok(deck.length && sum > 0.5 * ctx.polyArea(t.pts) && deck.every(z => !z.enclosed), 'terrace: mostly open deck', sum);
++  ok(t.zones.filter(z => z.role === 'pergola').length === 1 && t.zones.filter(z => z.role === 'mep').length === 1 && !t.cores.some(c => c.type === 'wash') && !t.cols.length, 'terrace: pergola and MEP zone, no washrooms or columns');
++  ok(t.zones.every(z => [[z.rect.x, z.rect.y], [z.rect.x + z.rect.w, z.rect.y + z.rect.h]].every(q => ctx.pip(q, t.pts))) && !t.zones.some((z, i) => t.zones.some((q, j) => j > i && inter(z.rect, q.rect)) || t.cores.some(c => inter(c, z.rect))), 'terrace: zones stay inside the parapet and overlap nothing');
++  ok(!ctx.floorShapes(t).some(x => x.layer === 'BULKHEAD' && x.pts && deck.some(z => inter(ctx.bbox(x.pts), z.rect))), 'terrace: the bulkhead is drawn around the stairs and lifts only, not around open deck');
++  ok(t.roof.railH >= 1 && ctx.floorShapes(t).filter(x => x.layer === 'PARAPET' && x.pts).length === 2 && G('flBulkheads')(t).length >= 1 && !t.arch.doors.some(x => x.kind === 'entry') && !t.arch.envelope.glazing.length && t.arch.doors.some(x => x.kind === 'exit' && !x.missing), 'terrace: parapet all round, a bulkhead with a door to the deck, no street entrance or windows');
++}, 8);
++section('Floors: connection faults are found', () => {
++  const S = FIX_FLOORS.three_floors(), l = ctx.floorPlans(S, null), codesOf = (i, fn) => { const m = l.map((x, j) => ({ ...x, plan: j === i ? clone(x.plan) : x.plan })); fn(m[i].plan); const r = ctx.floorStackReport(m); return r.ok ? [] : r.errors.filter(e => e.floor === m[i].id).map(e => e.code); };
++  ok(codesOf(0, p => { p.cores.forEach(c => { c.x += 1; }); }).includes('stack_misaligned'), 'stairs that moved on one floor');
++  ok(codesOf(0, p => { p.cores = p.cores.filter(c => c.type !== 'stair'); p.arch.doors = p.arch.doors.filter(d => d.core == null); }).includes('stack_misaligned'), 'a stair missing on one floor');
++  ok(codesOf(2, p => { p.arch.doors.forEach(d => { if (d.core != null) d.missing = true; }); }).includes('floor_unreachable'), 'stairs without a door onto the terrace');
++  ok(codesOf(1, p => { const z = p.zones.find(q => q.enclosed && q.zid === 'Z-08'); p.arch.doors = p.arch.doors.filter(d => d.zu !== z.uid); }).includes('area_cut_off'), 'a room nobody can get into from the stairs');
++  ok(codesOf(2, p => { p.roof.railH = 0.6; }).includes('parapet_low'), 'a parapet that is too low');
++  const N = FIX_FLOORS.three_floors(); N.floor.cores = []; const r = ctx.floorStackReport(ctx.floorPlans(N, null)); ok(!r.ok && ['no_stair', 'floor_unreachable', 'no_bulkhead'].every(c => r.errors.some(e => e.code === c)), 'a building without any stair', r.errors.map(e => e.code));
++}, 5);
++section('Floors: exports keep a set of layers per floor', () => {
++  const S = FIX_FLOORS.three_floors(), l = ctx.floorPlans(S, null), pairs = t => { const a = t.split('\r\n'), o = []; for (let i = 0; i + 1 < a.length; i += 2) o.push([a[i], a[i + 1]]); return o; };
++  for (const opts of [undefined, { layers: 'cad' }]) {
++    const g = pairs(ctx.exportDXFFloors(l, S, opts)), decl = new Set(), used = {}; let ent = false; g.forEach(([c, v], i) => { if (c === '0' && v === 'LAYER') decl.add(g[i + 1][1]); if (c === '2' && v === 'ENTITIES') ent = true; if (ent && c === '8') used[v] = (used[v] || 0) + 1; });
++    const n = opts ? 'CAD' : 'default', singles = l.map(f => pairs(ctx.exportDXF(f.plan, S, opts)).filter(([c]) => c === '8').length); ok(Object.keys(used).every(x => decl.has(x) && /^[A-Z0-9$_-]{1,31}$/.test(x) && /^(GROUND|FLOOR_1|TERRACE)_/.test(x)), `${n} DXF: every layer belongs to one floor, is declared and has a valid R12 name`, Object.keys(used).filter(x => !decl.has(x)));
++    ok(+g[g.findIndex(([c, v], i) => c === '2' && v === 'LAYER' && g[i + 1][0] === '70') + 1][1] === decl.size && Object.values(used).reduce((a, b) => a + b, 0) === singles.reduce((a, b) => a + b, 0), `${n} DXF: nothing is lost against the single-floor files`);
++    ok(['GROUND_SITE', 'TERRACE_PARAPET', 'TERRACE_BULKHEAD', 'TERRACE_PERGOLA'].every(x => used[x] > 0) && g[g.length - 1].join() === '0,EOF', `${n} DXF: site, parapet, bulkhead and pergola have layers`);
++    // the floors stand side by side
++    const span = {}; let layer = '', type = ''; g.forEach(([c, v]) => { if (c === '0') type = v; if (c === '8') layer = v.split('_')[0]; if (ent && c === '10' && type === 'VERTEX') { const s = span[layer] = span[layer] || [Infinity, -Infinity]; s[0] = Math.min(s[0], +v); s[1] = Math.max(s[1], +v); } }); ok(span.GROUND[1] < span.FLOOR[0] && span.FLOOR[1] < span.TERRACE[0], `${n} DXF: floors do not overlap`, span);
++  }
++  const svg = ctx.exportSVGFloors(l, S), ids = [...svg.matchAll(/ id="([^"]+)"/g)].map(m => m[1]); ok(new Set(ids).size === ids.length && ['FLOOR_GROUND', 'FLOOR_FLOOR_1', 'FLOOR_TERRACE', 'GROUND_WALLS', 'FLOOR_1_FURNITURE', 'TERRACE_PARAPET', 'GROUND_SITE'].every(x => ids.includes(x)) && (svg.match(/<g[ >]/g) || []).length === (svg.match(/<\/g>/g) || []).length, 'SVG: a group per floor with its own layers, ids are unique', ids);
++  const csv = ctx.exportCSVFloors(l), rows = csv.slice(1).split('\r\n'); ok(rows[0].startsWith('"Floor","Zone ID"') && rows.length === 1 + l.reduce((n, f) => n + ctx.boq(f.plan).length, 0) && ['Ground floor', 'Floor 1', 'Terrace'].every(n => rows.some(x => x.startsWith(`"${n}",`))), 'CSV: every BOQ line names its floor');
++}, 5);
++section('Floors: page and assistant', () => {
++  const run = page(), T = `const t = n => AI_TOOLS.find(x => x.name === n), ap = ops => { try { return t('apply_patch').execute({ ops }); } catch (e) { return { error: e.message }; } };`;
++  const a = run(`S.floor.coreMode = 'fixed'; PLAN = null; go(5); return [aiState().building, S.floorId, PLAN.floorKind || null];`); ok(a[0].floors.map(f => f.id).join() === 'ground,floor_1,terrace' && a[1] === 'floor_1' && a[2] === null, 'the page starts with three floors and the office floor open', a);
++  const b = run(`${T} PLAN.edited = true; PLAN.zones[0].label = 'Mine'; pushUndo(); const n = ED.undo.length, r = ap([{ op: 'select_floor', id: 'ground' }]), k = PLAN.floorKind, z = PLAN.zones.some(x => x.zid === 'Z-16'); ap([{ op: 'select_floor', id: 'floor_1' }]); return [r, k, z, PLAN.zones[0].label, PLAN.edited, PLAN.sig === planSig(), ED.undo.length === n];`); ok(b[0].open_floor === 'ground' && b[1] === 'ground' && b[2] && b[3] === 'Mine' && b[4] && b[5] && b[6], 'switching floors keeps manual edits and their undo', b);
++  const r = run(`${T} rotateLayout(1); floorRun([{ op: 'select_floor', id: 'terrace' }]); const rot = [PLAN.rot]; floorRun([{ op: 'select_floor', id: 'floor_1' }]); rotateLayout(-1); floorRun([{ op: 'select_floor', id: 'terrace' }]); rot.push(PLAN.rot); rotateLayout(1); floorRun([{ op: 'select_floor', id: 'floor_1' }]); rot.push(PLAN.rot, PLAN.edited, floorStackReport(floorPlans(S, PLAN)).ok); rotateLayout(-1); return rot;`); ok(JSON.stringify(r) === '[90,0,90,true,true]', 'turning the layout turns the whole building, edited floors included', r);
++  const c = run(`${T} const s0 = floorSnap().json, r = ap([{ op: 'add_floor', name: 'Studio' }, { op: 'move_floor', id: 'floor_2', direction: 'up' }, { op: 'remove_floor', id: 'nope' }]); return [r, s0 === floorSnap().json, ap([{ op: 'add_floor' }, { op: 'widen_corridor', corridor: 0, width: 2 }]), floorList(S).length];`); ok(/Rejected/.test(c[0].error) && c[1] && /separate/.test(c[2].error) && c[3] === 3, 'a batch with a bad floor op changes nothing; floor ops go on their own', [c[0], c[1], c[2]]);
++  const d = run(`${T} const r = ap([{ op: 'add_floor', name: 'Studio' }]), n = S.floors.map(f => f.name).join(); ap([{ op: 'remove_floor', id: 'floor_1' }]); const m = S.floors.length; t('undo').execute({ scope: 'building', steps: 2 }); return [r.result, n, m, S.floors.length, S.floorId, PLAN.zones[0].label];`); ok(d[1] === 'Ground floor,Floor 1,Studio,Terrace' && d[2] === 3 && d[3] === 3 && d[4] === 'floor_1' && d[5] === 'Mine', 'add, remove and undo, with the edited layout brought back', d);
++  const e = run(`${T} ap([{ op: 'select_floor', id: 'terrace' }]); const x = [ap([{ op: 'move_entrance', side: 'N' }]), PLAN.floorKind]; floorSet('terrace', { pergola: false, railH: 1.2 }); go(5); x.push(PLAN.zones.some(z => z.role === 'pergola'), PLAN.roof.railH); return x;`); ok(/no entrance/.test(e[0].error) && e[1] === 'terrace' && e[2] === false && e[3] === 1.2, 'terrace: options apply and entrance changes are refused', e);
++  // save → load
++  const f = run(`floorRun([{ op: 'select_floor', id: 'ground' }]); const file = JSON.parse(JSON.stringify(S)); const q = JSON.parse(JSON.stringify(file)); floorsNormalize(q); const l = floorPlans(q, null), o = l.find(x => x.id === 'floor_1'); return [JSON.stringify(q) === JSON.stringify(file), o.plan.zones[0].label, l.length, l[2].plan.roof.railH];`); ok(f[0] && f[1] === 'Mine' && f[2] === 3 && f[3] === 1.2, 'a saved building loads with every floor and its edits', f);
++}, 8);
+ 
+ /* ---------------------------------------------------------- */
+--- a/tests/fixtures.js
++++ b/tests/fixtures.js
+@@ -34,3 +34,12 @@
+   tiny_plate: () => { const s = base(); Object.assign(s.floor, { L: 14, W: 10, cores: [], columns: [] }); Object.assign(s.profile, { hc: 10, cxo: 1, dir: 0, mgr: 1 }); return s; }
+ };
+-module.exports = { FIX, FIX_NEW, base, clone, typicalCore };
++// Buildings. The open floor is the office floor, so its own state is the same as in FIX.
++const withFloors = s => Object.assign(s, { floorId: 'floor_1', floors: [{ id: 'ground', name: 'Ground floor', kind: 'ground' }, { id: 'floor_1', name: 'Floor 1', kind: 'office', anchor: true }, { id: 'terrace', name: 'Terrace', kind: 'terrace' }] });
++const FIX_FLOORS = {
++  three_floors: () => withFloors(base()),
++  l_shape_rotated: () => { const s = withFloors(FIX.l_shape_agile()); s.layoutRot = 90; return s; },
++  u_shape: () => withFloors(FIX.u_shape_trad()),
++  t_shape: () => withFloors(FIX.t_shape_abw()),
++  moving_core: () => { const s = withFloors(base()); s.floor.coreMode = 'vary'; s.arch = { variant: 'hub' }; return s; }
++};
++module.exports = { FIX, FIX_NEW, FIX_FLOORS, base, clone, typicalCore };
+--- a/tests/browser_smoke.js
++++ b/tests/browser_smoke.js
+@@ -157,4 +157,16 @@
+   ok(c3.typical === 'vary' && c3.own === 'fixed' && c3.step1, 'an older project keeps a real core in place; the ready-made one may move', c3);
+   ok(c3.off === 'vary' && c3.undo === 'fixed' && c3.ai[0] === 'vary' && c3.ai[1] === 'vary' && c3.ai[2] === 8, 'the setting can be undone and is available to the assistant', c3);
++  // ---- floors ----
++  await page.reload({ waitUntil: 'load' }); await page.evaluate(() => go(5)); await tiles();
++  const tabs = () => page.evaluate(() => ({ names: [...document.querySelectorAll('#floorTabs button')].map(b => b.innerText), on: document.querySelector('#floorTabs .on').innerText, kind: PLAN && PLAN.floorKind || 'office', sig: PLAN.sig === planSig(), del: document.querySelector('#floorDel').disabled }));
++  const press = async sel => { await page.click(sel); await new Promise(r => setTimeout(r, 200)); return tabs(); };
++  const checked = () => page.waitForFunction(() => document.querySelector('#floorCheck').innerText.includes('loor'), { timeout: 60000 });
++  const f0 = await tabs(); ok(f0.names.join() === 'Ground floor,Floor 1,Terrace' && f0.on === 'Floor 1', 'a new project has three floors with Floor 1 open', f0);
++  await checked(); const chk = await page.evaluate(() => document.querySelector('#floorCheck').innerText); ok(/Floors connected/.test(chk), 'the floor bar reports that the floors connect', chk);
++  const f1 = await press('[data-floor="ground"]'); await page.evaluate(() => document.querySelector('#floorBar').scrollIntoView()); await page.screenshot({ path: '/tmp/wp_ground.png' }); ok(f1.kind === 'ground' && f1.sig && await page.evaluate(() => /GATE/.test(document.querySelector('#planSvg').textContent)), 'the ground floor opens and shows the gate', f1);
++  const f2 = await press('[data-floor="terrace"]'); await page.screenshot({ path: '/tmp/wp_terrace.png' }); ok(f2.kind === 'terrace' && f2.sig && await page.evaluate(() => /PARAPET/.test(document.querySelector('#planSvg').textContent) && document.querySelector('#optCard').style.display === 'none'), 'the terrace opens and shows the parapet', f2);
++  const f3 = await press('#floorAdd'), f4 = await press('#floorDup'), f5 = await press('#floorDown'), f6 = await press('#floorDel'), f7 = await press('#floorUndo');
++  ok(f3.on === 'Floor 2' && f3.names.length === 4 && f4.names.length === 5 && f5.names.indexOf(f5.on) === f4.names.indexOf(f4.on) - 1 && f6.names.length === 4 && f7.names.join() === f5.names.join() && f7.sig, 'add, duplicate, move, remove and undo work from the floor bar', [f3, f4, f5, f6, f7].map(x => x.names.join()));
++  const last = await page.evaluate(() => { while (S.floors.length > 1) document.querySelector('#floorDel').click(); return { n: S.floors.length, off: document.querySelector('#floorDel').disabled, plan: !!PLAN }; }); ok(last.n === 1 && last.off && last.plan, 'the last floor cannot be removed', last);
+   ok(!errs.length, 'no page errors', errs);
+   console.log(`\n${failed.length ? '✗' : '✓'} ${pass} browser checks passed, ${failed.length} failed`);
