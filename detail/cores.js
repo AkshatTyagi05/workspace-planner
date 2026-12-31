@@ -71,6 +71,13 @@ function dtToiletCount(plan) {
   (plan.cores || []).filter(c => c.type === 'wash').forEach(c => { const d = DT_CORE.wash(dtInner(plan, c), dtCoreDoors(plan, c), plan), t = drawn[d.sex || 'shared']; t.wc += d.count.wc; t.basin += d.count.basin; if (d.sex === 'm') t.urinal += d.count.urinal; drawn.accessible += d.count.accessible; drawn.cleaner += d.count.cleaner; });
   return { need, drawn };
 }
+function dtToiletNotes(plan) {                           // says so on the drawing when the toilet rooms are too small for the headcount
+  if (!(plan.cores || []).some(c => c.type === 'wash') || !(plan.P && plan.P.hc)) return []; const { need, drawn } = dtToiletCount(plan), s = drawn.shared, sum = (o, k) => (o[k] || 0), out = [];
+  const part = (name, a, b, keys) => { if (keys.some(([k]) => sum(b, k) < a[k])) out.push(`${name}: ${keys.map(([k, n]) => `${sum(b, k)} of ${a[k]} ${n}`).join(', ')}.`); };
+  if (s.wc || s.basin) part('Toilets', { wc: need.m.wc + need.f.wc, basin: need.m.basin + need.f.basin }, { wc: s.wc + drawn.m.wc + drawn.f.wc, basin: s.basin + drawn.m.basin + drawn.f.basin }, [['wc', 'WC'], ['basin', 'basins']]);
+  else { part('Gents', need.m, drawn.m, [['wc', 'WC'], ['urinal', 'urinals'], ['basin', 'basins']]); part('Ladies', need.f, drawn.f, [['wc', 'WC'], ['basin', 'basins']]); }
+  return out.length ? [`Toilets drawn against a provisional need for ${plan.P.hc} people. More or larger toilet rooms are required.`, ...out] : [];
+}
 const dtTagText = (F, u, v, text, h) => dtText(...F.P(u, v), text, h, { halo: true });
 const dtShaftKind = (plan, c) => DT_STD.shaft[c.service] ? c.service : Object.keys(DT_STD.shaftBy).filter(t => ((plan && plan.cores) || []).some(q => q !== c && q.type === t && dtOverlap(q, c, 0.05))).map(t => DT_STD.shaftBy[t])[0] || null;
 const DT_CORE = {

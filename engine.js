@@ -38,16 +38,33 @@ function isOrtho(pts) {
   return true;
 }
 
-/* Split a rectilinear floor (minus cores) into large rectangles */
+/* Sloping sides of an outline (a curve is a run of short ones), and whether a rectangle crosses one */
+function slopedEdges(pts) {
+  return pts.map((a, i) => [a, pts[(i + 1) % pts.length]]).filter(([a, b]) => Math.abs(a[0] - b[0]) > 0.05 && Math.abs(a[1] - b[1]) > 0.05);
+}
+function edgeCuts([a, b], r, e = 1e-4) {
+  let t0 = 0, t1 = 1; const dx = b[0] - a[0], dy = b[1] - a[1];
+  for (const [p, q] of [[-dx, a[0] - r.x - e], [dx, r.x + r.w - e - a[0]], [-dy, a[1] - r.y - e], [dy, r.y + r.h - e - a[1]]]) {
+    if (Math.abs(p) < 1e-12) { if (q < 0) return false; } else if (p < 0) t0 = Math.max(t0, q / p); else t1 = Math.min(t1, q / p);
+  }
+  return t0 < t1;
+}
+/* Points along long sloping sides, so a grid through them follows the slope in small steps */
+function slopeSteps(slopes) {
+  return slopes.flatMap(([a, b]) => { const n = clamp(Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 1.5), 1, 12); return Array.from({ length: n - 1 }, (_, k) => [a[0] + (b[0] - a[0]) * (k + 1) / n, a[1] + (b[1] - a[1]) * (k + 1) / n]); });
+}
+/* Split a floor (minus cores) into large rectangles. Along a sloping side the grid is refined and only cells wholly inside the outline count,
+   so nothing is planned across the wall; an outline with straight sides is split exactly as before. */
 function decompose(pts, cores) {
-  const xs = uniqSorted([...pts.map(p => p[0]), ...cores.flatMap(c => [c.x, c.x + c.w])]);
-  const ys = uniqSorted([...pts.map(p => p[1]), ...cores.flatMap(c => [c.y, c.y + c.h])]);
+  const slopes = slopedEdges(pts), steps = slopeSteps(slopes);
+  const xs = uniqSorted([...pts.concat(steps).map(p => p[0]), ...cores.flatMap(c => [c.x, c.x + c.w])]);
+  const ys = uniqSorted([...pts.concat(steps).map(p => p[1]), ...cores.flatMap(c => [c.y, c.y + c.h])]);
   const nx = xs.length - 1, ny = ys.length - 1, ok = [];
   for (let i = 0; i < nx; i++) {
     ok[i] = [];
     for (let j = 0; j < ny; j++) {
       const cx = (xs[i] + xs[i + 1]) / 2, cy = (ys[j] + ys[j + 1]) / 2;
-      ok[i][j] = pip([cx, cy], pts) && !cores.some(c => cx > c.x && cx < c.x + c.w && cy > c.y && cy < c.y + c.h);
+      ok[i][j] = pip([cx, cy], pts) && !slopes.some(s => edgeCuts(s, { x: xs[i], y: ys[j], w: xs[i + 1] - xs[i], h: ys[j + 1] - ys[j] })) && !cores.some(c => cx > c.x && cx < c.x + c.w && cy > c.y && cy < c.y + c.h);
     }
   }
   const rects = [];
@@ -312,6 +329,7 @@ function deskLen(n, S, P, maxL, at) {
   return Infinity;
 }
 
+const boothSeats = t => t === 'bbench' ? 2 : t === 'booth' ? 4 : 0;   // a bench seats two, a whole booth four
 function chairsAround(g, cu, cv, rad, n, t) {
   for (let i = 0; i < n; i++) { const an = (i / n) * Math.PI * 2 + Math.PI / 4; g.c(cu + Math.cos(an) * (rad + 0.38), cv + Math.sin(an) * (rad + 0.38), 0.24, t); }
 }
@@ -415,13 +433,15 @@ const GEN = {
     }
     return n;
   },
-  'Z-13': (g, L, S, z) => {
+  'Z-13': (g, L, S, z, P) => {
     let n = 0, vs = 0.4;
     if (S >= 6 && L >= 6) { g.r(0.4, 0.3, L - 0.8, 0.6, 'counter'); for (let u = 0.75; u < L - 0.6; u += 0.65) { g.c(u, 1.15, 0.2, 'stool'); n++; } vs = 1.8; }
+    const per = Math.max(1, Math.floor((L - 2.4) / 2 + 1e-6) + 1), rows = Math.min(Math.floor((S - 2.3 - vs) / 2.3 + 1e-6) + 1, Math.ceil((z.seats - n) / 4 / per)), last = P && P.booths && (rows > 1 || vs > 1) ? vs + (rows - 1) * 2.3 - 0.01 : Infinity;   // the last row is booths: benches in place of chairs
     for (let v = vs; v + 2.1 <= S - 0.2; v += 2.3) for (let u = 0.4; u + 1.8 <= L - 0.2; u += 2.0) {
       if (n >= z.seats) break;
       g.r(u + 0.3, v + 0.75, 1.2, 0.75, 'dtable');
-      [[0.6, 0.4], [1.2, 0.4], [0.6, 1.85], [1.2, 1.85]].forEach(([a, b]) => g.c(u + a, v + b, 0.23, 'cafechair'));
+      if (v >= last) { g.r(u + 0.3, v + 0.17, 1.2, 0.5, 'bbench'); g.r(u + 0.3, v + 1.58, 1.2, 0.5, 'bbench'); }
+      else [[0.6, 0.4], [1.2, 0.4], [0.6, 1.85], [1.2, 1.85]].forEach(([a, b]) => g.c(u + a, v + b, 0.23, 'cafechair'));
       n += 4;
     }
     return n;
@@ -522,7 +542,7 @@ function furnish(zone, P, cols, corridors) {
       furn = furn.filter(f => !bad.includes(f) && !(f.grp && grps.has(f.grp)));
       zone.colClash = before - furn.length;
       if (zone.zid === 'Z-01') n = furn.filter(f => f.t === 'desk').length;
-      else if (n > 1 && furn.length < before) { const seatT = /chair|stool|bean|sofa|arm/; const lost = bad.filter(f => seatT.test(f.t)).length; n = Math.max(0, n - lost); }
+      else if (n > 1 && furn.length < before) { const seatT = /chair|stool|bean|sofa|arm/; const lost = bad.reduce((t, f) => t + (seatT.test(f.t) ? 1 : boothSeats(f.t)), 0); n = Math.max(0, n - lost); }
     }
   }
   zone.placedN = n;
@@ -542,7 +562,7 @@ function buildPlan(S, tune, dry) {
   if (loop) V = { ...V, ring: 'full', ring2: null, roomLoop: S.roomMode, facadeLoop: false }; else if (RT && S.roomMode === 'inner') V = { ...V, roomsInterior: true };
   // stairs, lifts and washrooms: this option's own arrangement, when they are free to move (arch.js)
   if (V) { try { S = archCoreInput(S, V.name) || S; } catch (e) { /* keep them as drawn */ } }
-  const pts = floorPts(S), cores = S.floor.cores, prog = program(S), P = { ...prog.P, deskW: S.profile.deskW, deskD: S.profile.deskD, ...(V ? V.desk : {}), ...(S.profile.denseDesks ? { dense: true, ...(S.profile.denseAisle ? { denseAisle: Math.max(1, +S.profile.denseAisle || 1.2) } : {}) } : {}), ...(RT ? { rooms: true } : {}) };
+  const pts = floorPts(S), cores = S.floor.cores, prog = program(S), P = { ...prog.P, deskW: S.profile.deskW, deskD: S.profile.deskD, ...(V ? V.desk : {}), ...(S.profile.denseDesks ? { dense: true, ...(S.profile.denseAisle ? { denseAisle: Math.max(1, +S.profile.denseAisle || 1.2) } : {}) } : {}), ...(RT ? { rooms: true } : {}), ...(V ? { booths: true } : {}) };
   const dense = denseOn(P), siteOf = (rect, hz) => dense ? deskSite(rect, hz, prog.area.cols, corridors) : undefined;
   const RD = RT ? RT.row : S.profile.roomDepth;
   let ent = entrancePt(S, pts);
@@ -562,7 +582,7 @@ function buildPlan(S, tune, dry) {
   }
   const solid = cores.concat(reserved.foyer ? [reserved.foyer] : [], reserved.hall ? reserved.hall.parts.map(p => p.rect) : []);   // cores plus the entrance vestibule / recess and the arrival hall
   const rects = decompose(pts, reserved.rects.length ? solid.concat(reserved.rects) : solid);
-  if (!isOrtho(pts)) warnings.push('Floor outline has angled edges — the layout engine treats it as rectilinear. Draw with orthogonal edges for best results.');
+  if (!isOrtho(pts)) warnings.push('Floor outline has angled or curved sides — rooms and desks stay square and step along them, so some space beside those sides is left open.');
 
   const colsR = V ? (prog.area.cols || []).map(colRect) : [];
   rects.forEach(r => {
@@ -800,8 +820,10 @@ function buildPlan(S, tune, dry) {
   if (V) {
     const step = fn => { try { fn(); } catch (e) { /* keep as packed */ } };
     step(() => archLinkComponents(zones, corridors, pts, ent, reserved.inner || reserved.entryAt, C));
+    step(() => archTrimSlopes(corridors, pts, C));
     step(() => archRelieveCorridors(corridors, zones, pts, solid, prog.area.cols, C));
     step(() => archEnsureAccess({ pts, cores, cols: prog.area.cols, zones, corridors, arch: { entrance: reserved.entrance } }, Math.max(V.corrMin, Math.min(C, 1.2))));
+    step(() => archTrimSlopes(corridors, pts, C));
     if (RT) step(() => roomMerge(zones, corridors));
   }
 
@@ -946,7 +968,7 @@ function recountPlan(plan) {
   plan.zones.forEach(z => {
     if (!z.edited) return;
     if (z.zid === 'Z-01') z.placedN = (z.furn || []).filter(f => f.t === 'desk').length;
-    else if (['Z-06', 'Z-07', 'Z-08', 'Z-09', 'Z-12', 'Z-13'].includes(z.zid)) z.placedN = (z.furn || []).filter(f => /chair|stool/.test(f.t)).length;
+    else if (['Z-06', 'Z-07', 'Z-08', 'Z-09', 'Z-12', 'Z-13'].includes(z.zid)) z.placedN = (z.furn || []).reduce((n, f) => n + (/chair|stool/.test(f.t) ? 1 : boothSeats(f.t)), 0);
   });
   plan.desksPlaced = plan.zones.filter(z => z.zid === 'Z-01').reduce((s, z) => s + (z.placedN || 0), 0);
   if (plan.deskCheck && plan.P && denseOn(plan.P)) plan.deskCheck = deskCheckNote(plan);

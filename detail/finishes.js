@@ -2,7 +2,7 @@
    Defaults per room come from DT_STD.finish and are provisional. One room can differ:
    zone.floorFinish, zone.wallFinish (keys of DT_STD.floors / DT_STD.wallFinishes), zone.light (key of DT_STD.lights), zone.ceilMm (number). */
 function dtRoomFinish(z) {
-  const g = DT_STD.finish[DT_STD.finishByZone[z.zid] || 'open'], own = (v, set, d) => set[v] ? v : d;
+  const g = DT_STD.finish[(z.use === 'garden' ? 'planted' : DT_STD.finishByRole[z.role]) || DT_STD.finishByZone[z.zid] || 'open'], own = (v, set, d) => set[v] ? v : d;
   return { ...g, floor: own(z.floorFinish, DT_STD.floors, g.floor), wall: own(z.wallFinish, DT_STD.wallFinishes, g.wall), light: own(z.light, DT_STD.lights, g.light), ceil: typeof z.ceilMm === 'number' && isFinite(z.ceilMm) ? z.ceilMm : g.ceil };
 }
 const dtPoly = r => [[r.x, r.y], [r.x + r.w, r.y], [r.x + r.w, r.y + r.h], [r.x, r.y + r.h]];
@@ -15,7 +15,7 @@ function dtCross(poly, o, u) {                           // stretches of the lin
   t.sort((p, q) => p - q); const out = []; for (let i = 0; i + 1 < t.length; i += 2) out.push([t[i], t[i + 1]]); return out;
 }
 function dtHatch(polys, holes, pattern, k, o) {          // inside every polygon of `polys`, outside every rectangle of `holes`
-  const out = [], P = polys[polys.length - 1], x0 = Math.min(...P.map(p => p[0])), y0 = Math.min(...P.map(p => p[1])), H = holes.map(dtPoly);
+  const out = [], P = polys[polys.length - 1], x0 = Math.min(...P.map(p => p[0])), y0 = Math.min(...P.map(p => p[1])), H = holes.map(q => Array.isArray(q) ? q : dtPoly(q));   // a hole may also be a polygon
   pattern.forEach(f => {
     let s = f.s || f.mm * k; while (s < 1.1 * k) s *= 2;   // real sizes are doubled where they would print as a grey block
     const a = f.a * Math.PI / 180, u = [Math.cos(a), Math.sin(a)], n = [-u[1], u[0]], d = P.map(p => (p[0] - x0) * n[0] + (p[1] - y0) * n[1]), max = Math.max(...d);
@@ -49,7 +49,7 @@ function dtFlooring(plan, k) {
     area([plan.pts, dtPoly(r)], [...cols, ...walls, ...(t ? [t.box] : [])].filter(q => dtOverlap(q, r)), f.floor, z.enclosed || z.zid === 'SPARE' ? null : r);
   });
   cores.forEach(c => { const f = DT_STD.finish[DT_STD.finishByCore[c.type]]; if (!f) return; area([dtPoly(dtCoreRoom(plan, c))], cols, f.floor, null); });
-  area([plan.pts], [...cols, ...cores, ...zones.map(z => z.rect)], DT_STD.finish.corridor.floor, null);
+  area([plan.pts], [...cols, ...cores, ...zones.map(z => z.rect)], DT_STD.finish[plan.floorKind === 'terrace' ? 'paved' : 'corridor'].floor, null);
   return { prims: [...out, ...tags], legend: Object.keys(S).filter(q => used.has(q)).map(q => ({ text: S[q].n, draw: (x, y, w, h) => [...dtHatch([dtPoly({ x, y, w, h })], [], S[q].hatch, k), dtRect(x, y, w, h, 'A-FLOOR')] })) };
 }
 /* ---- reflected ceiling ---- */

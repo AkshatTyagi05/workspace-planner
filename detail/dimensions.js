@@ -108,7 +108,7 @@ function dtDimensionSheet(plan, k) {
 }
 function dtWallRows(plan) {                              // wall types used on this floor, for the legend
   const S = DT_STD, used = new Set(((plan.arch && plan.arch.walls) || []).map(w => dtWallType(plan, w))), rows = [['exterior', 'External blockwork wall', S.wall.exterior], ['partition', 'Internal lightweight partition', S.wall.partition], ['block', 'Blockwork partition', S.block.t], ['double', 'Double blockwork partition', S.double.t], ['glass', 'Glazed partition', S.wall.glass]];
-  if (used.has('shared')) used.add('partition'); used.add('exterior'); const out = rows.filter(q => used.has(q[0])).map(q => [q[1], q[2]]), byT = new Map();
+  if (used.has('shared')) used.add('partition'); if (plan.floorKind !== 'terrace') used.add('exterior'); const out = rows.filter(q => used.has(q[0])).map(q => [q[1], q[2]]), byT = new Map();
   (plan.cores || []).forEach(c => { const t = S.coreWall[c.type] ?? S.coreWall.other; (byT.get(t) || byT.set(t, new Set()).get(t)).add((DT_CORE_NAME[c.type] || 'other').toLowerCase().replace('a.h.u.', 'AHU').replace('elec.', 'electrical')); });
   [...byT].sort((a, b) => a[0] - b[0]).forEach(([t, n]) => out.push([`Core wall: ${n.size > 3 ? 'general' : [...n].join(', ')}`, t]));
   return out.map(([n, t], i) => ['W' + (i + 1), n.toUpperCase(), dtMM(t)]);

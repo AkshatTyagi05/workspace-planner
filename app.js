@@ -29,6 +29,7 @@ const S = {
   profile: { mode: 'hc', hc: 110, growth: 10, style: 'hybrid', region: 'IN-IT', sharing: 0.75, deskW: 1.2, deskD: 0.7,
     cxo: 2, dir: 4, mgr: 8, circ: 25, aisle: 1.5, roomDepth: 4.8, density: 6.5 },
   zones: {},
+  grid: 0.25, snap: true,   // drawing grid in metres; saved with the project, not part of planSig()
   step: 1
 };
 let PLAN = null;
@@ -50,7 +51,9 @@ const num = v => { const n = parseFloat(v); return isFinite(n) ? n : 0; };
 
 /* ---------- navigation ---------- */
 function go(n) {
-  S.step = n;
+  if (n === 5 && !REFIT.ok) { toast(REFIT.message); n = 1; }   // no layout while the stairs and washrooms do not fit the floor
+  if (S.step !== n) uiEnter();
+  S.step = n; uiDock();
   $$('section.step').forEach(s => s.classList.toggle('active', +s.dataset.s === n));
   $$('#steps button').forEach(b => b.classList.toggle('active', +b.dataset.s === n));
   if (n === 1) renderFloor();
@@ -59,16 +62,16 @@ function go(n) {
   if (n === 4) renderProgram();
   renderFloors();
   if (n === 5) {
-    if (!PLAN || PLAN.sig !== planSig()) {
-      if (PLAN && PLAN.edited) toast('Your inputs changed, so the layout was rebuilt and manual edits were reset.');
-      PLAN = buildPlan(S); PLAN.sig = planSig(); view.plan = null; ED.sel = null; ED.bsel = ED.dsel = null; ED.undo = [];
+    if (layoutDue()) showInputs();   // planning/flow.js: nothing is built until Generate is pressed
+    else {
+      if (!PLAN) { PLAN = buildPlan(S); PLAN.sig = planSig(); view.plan = null; ED.sel = null; ED.bsel = ED.dsel = null; ED.undo = []; }
+      renderPlan();
     }
-    renderPlan();
   }
-  window.scrollTo(0, 0);
+  flowSync(); uiPressed(); window.scrollTo(0, 0);
 }
 $$('#steps button').forEach(b => b.onclick = () => go(+b.dataset.s));
-$$('[data-go]').forEach(b => b.onclick = () => go(+b.dataset.go));
+$$('[data-go]').forEach(b => b.onclick = () => flowNext(+b.dataset.go));
 
 /* ---------- pan / zoom ---------- */
 function svgPt(svg, e) { const p = svg.createSVGPoint(); p.x = e.clientX; p.y = e.clientY; const q = p.matrixTransform(svg.getScreenCTM().inverse()); return [q.x, q.y]; }
@@ -89,7 +92,7 @@ function panZoom(svg, key, onClick, canPan, onMove, objDrag) {
   }, { passive: false });
   svg.addEventListener('pointerdown', e => { drag = { x: e.clientX, y: e.clientY, vb: view[key].slice(), moved: false, pan: canPan() || e.button === 1 }; try { svg.setPointerCapture(e.pointerId); } catch { /* capture is optional */ } });
   svg.addEventListener('pointermove', e => {
-    if (onMove) onMove(svgPt(svg, e));
+    if (onMove) onMove(svgPt(svg, e), e);
     if (!drag) return;
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
     if (Math.abs(dx) + Math.abs(dy) > 4) drag.moved = true;
@@ -223,11 +226,20 @@ function renderAreaStmt() {
   </table>
   <p class="hint" style="margin-top:6px">Floor-plate efficiency ${Math.round(st.eff * 100)}% <span class="pill ${st.eff >= 0.8 ? 'ok' : st.eff >= 0.7 ? 'warn' : 'bad'}">${st.eff >= 0.8 ? 'Typical 80–88%' : 'Below typical 80–88%'}</span></p>`;
 }
-function floorChanged() { invalidate(); renderFloor(); }
+/* The outline changed: stairs, lifts, washrooms and placed columns follow it (planning/refit.js). adopt: they were set together with this outline, or stand on a traced drawing, so they stay. */
+let REFIT = { ok: true }, plateSeen = null;
+const coresInside = () => { const pts = floorPts(S); return (S.floor.cores || []).every(c => [[c.x, c.y], [c.x + c.w, c.y], [c.x + c.w, c.y + c.h], [c.x, c.y + c.h]].every(p => pip(p, pts) || onEdge(p, pts, 0.02))); };
+function plateSync() { REFIT = typeof refitToPlate === 'function' ? refitToPlate(S) : { ok: true }; plateSeen = JSON.stringify(floorPts(S)); }
+function plateChanged(adopt) {
+  const seen = plateSeen; if (adopt) S.floor.plate = null; plateSync(); if (seen === plateSeen) return;
+  (S.floors || []).forEach(f => { delete f.plan; delete f.cores; delete f.key; }); view.floor = view.plan = null;   // no floor keeps a layout made for the old outline
+}
+function plateRetry() { if (!REFIT.ok) plateChanged(coresInside()); }   // exclusions were removed, resized or moved by hand after they did not fit
+function floorChanged() { invalidate(); plateRetry(); renderFloor(); }
 /* stairs, lifts and washrooms: the same place in every layout (an existing building), or a different arrangement per layout */
 function setCoreLock(on) {
   S.floor.coreMode = on ? 'fixed' : 'vary';
-  if (S.step !== 5) { floorChanged(); return; }
+  if (S.step !== 5 || layoutHidden()) { floorChanged(); if (S.step === 5) go(5); return; }
   if (PLAN && PLAN.edited) { PLAN.sig = planSig(); toast('The other layouts are updated. Use Regenerate to apply this to the layout you edited.'); }
   else { PLAN = buildPlan(S); PLAN.sig = planSig(); ED.sel = null; ED.bsel = ED.dsel = null; ED.undo = []; }
   renderPlan();
@@ -253,17 +265,19 @@ $('#exclClear').onclick = () => { fPushUndo(); S.floor.cores = []; FS.sel = null
 $('#colOn').onchange = e => { S.floor.colOn = e.target.checked; floorChanged(); };
 $('#colAdd').onclick = () => { const cg = S.floor.columns || (S.floor.columns = []); cg.push({ tag: 'C' + (cg.length + 1), mat: 'RCC', shape: 'circ', w: 0.45, d: 0.45, place: 'manual', sx: 8.4, sy: 8.4, qty: 0, pts: [] }); S.floor.colOn = true; floorChanged(); };
 function readDims() {
+  if (flowDimErrors().length) return false;                  // shown next to the field; the last valid size stays in use
   const f = S.floor;
   f.shape = $('#shape').value;
   f.L = Math.max(3, fromU(num($('#dimL').value))); f.W = Math.max(3, fromU(num($('#dimW').value)));
   f.a = clamp(fromU(num($('#dimA').value)), 1, f.L - 2); f.b = clamp(fromU(num($('#dimB').value)), 1, f.W - 2);
-  invalidate(); renderFloor();
+  invalidate(); plateChanged(); renderFloor(); return true;
 }
-['#shape', '#dimL', '#dimW', '#dimA', '#dimB'].forEach(s => $(s).addEventListener('change', () => { readDims(); syncFloorInputs(); }));
+['#shape', '#dimL', '#dimW', '#dimA', '#dimB'].forEach(s => $(s).addEventListener('change', () => { if (readDims()) syncFloorInputs(); }));
 $$('#methodSeg button').forEach(b => b.onclick = () => {
   const f = S.floor, m = b.dataset.m;
   if (f.method === 'dims' && m !== 'dims') f.pts = shapePts(f);
   f.method = m; tool.mode = null; tool.pts = [];
+  if (JSON.stringify(floorPts(S)) !== plateSeen) { invalidate(); plateChanged(); }
   syncFloorInputs(); view.floor = null; renderFloor();
 });
 // an entrance set here wins over an earlier Step 5 change to the Balanced layout, which uses this one
@@ -282,15 +296,16 @@ $('#applyCoords').onclick = () => {
   const cores = $('#coresText').value.split(/\n/).map(l => l.split(/[,;\s]+/).filter(Boolean)).filter(a => a.length >= 4)
     .map(a => ({ type: EXCL[(a[4] || '').toLowerCase()] ? a[4].toLowerCase() : 'core', x: fromU(num(a[0])), y: fromU(num(a[1])), w: fromU(num(a[2])), h: fromU(num(a[3])) }));
   if (pts.length < 3) { toast('Enter at least 3 vertices.'); return; }
-  if (cores.length && cores.map(c => [c.type, r1(toU(c.x)), r1(toU(c.y)), r1(toU(c.w)), r1(toU(c.h))].join()).join(';') !== S.floor.cores.map(c => [c.type || 'core', r1(toU(c.x)), r1(toU(c.y)), r1(toU(c.w)), r1(toU(c.h))].join()).join(';')) S.floor.coreMode = 'fixed';   // typed-in positions are real ones
-  S.floor.pts = pts; S.floor.cores = cores; S.floor.coreOn = cores.length > 0; invalidate(); view.floor = null; renderFloor();
+  const typed = cores.map(c => [c.type, r1(toU(c.x)), r1(toU(c.y)), r1(toU(c.w)), r1(toU(c.h))].join()).join(';') !== S.floor.cores.map(c => [c.type || 'core', r1(toU(c.x)), r1(toU(c.y)), r1(toU(c.w)), r1(toU(c.h))].join()).join(';');
+  if (cores.length && typed) S.floor.coreMode = 'fixed';   // typed-in positions are real ones
+  S.floor.pts = pts; S.floor.cores = cores; S.floor.coreOn = cores.length > 0; invalidate(); plateChanged(typed); view.floor = null; renderFloor();
 };
 
 // tracing
 $('#imgFile').onchange = e => {
   const file = e.target.files[0]; if (!file) return;
   const rd = new FileReader();
-  rd.onload = () => { const im = new Image(); im.onload = () => { const t = S.floor.trace; t.img = rd.result; S.floor.pts = []; S.floor.cores = []; invalidate(); t.imgW = 50; t.imgH = 50 * im.height / im.width; view.floor = null; renderFloor(); setStatus('Image loaded. Now calibrate: click two points of a known length.'); setTool('calib'); }; im.src = rd.result; };
+  rd.onload = () => { const im = new Image(); im.onload = () => { const t = S.floor.trace; t.img = rd.result; S.floor.pts = []; S.floor.cores = []; invalidate(); plateChanged(true); t.imgW = 50; t.imgH = 50 * im.height / im.width; view.floor = null; renderFloor(); setStatus('Image loaded. Now calibrate: click two points of a known length.'); setTool('calib'); }; im.src = rd.result; };
   rd.readAsDataURL(file);
 };
 $('#imgOp').oninput = e => { S.floor.trace.op = +e.target.value; renderFloor(); };
@@ -300,7 +315,7 @@ function setTool(m) {
   if (m === 'outline') { tool.pts = []; setStatus('Click each corner. Click the first point to close the outline.'); }
   else if (m === 'calib') setStatus('Click the first point of a known dimension.');
   else if (m === 'excl') setStatus(`Drawing: ${EXCL[$('#exclDrawType').value].n}. Click one corner, then the opposite corner.`);
-  else if (m === 'col') setStatus('Click each column position. Columns snap to 0.05 m. Click the tool again to finish.');
+  else if (m === 'col') setStatus('Click each column position. Hold Alt to place one off the grid. Click the tool again to finish.');
   else setStatus('');
   $('#calibBox').style.display = 'none';
   $$('[data-tool]').forEach(b => b.classList.toggle('on', tool.mode === b.dataset.tool));
@@ -308,14 +323,14 @@ function setTool(m) {
   renderFloor();
 }
 function setStatus(t) { $('#traceStatus').textContent = t; }
-$('#undoPt').onclick = () => { if (tool.mode === 'outline') tool.pts.pop(); else if (tool.mode === 'col') { const g = manualColGroup(); g.pts.pop(); } else if (S.floor.cores.length) S.floor.cores.pop(); invalidate(); renderFloor(); };
+$('#undoPt').onclick = () => { if (tool.mode === 'outline') tool.pts.pop(); else if (tool.mode === 'col') { const g = manualColGroup(); g.pts.pop(); } else if (S.floor.cores.length) S.floor.cores.pop(); invalidate(); plateRetry(); renderFloor(); };
 function manualColGroup() {
   const cg = S.floor.columns || (S.floor.columns = []);
   let g = cg.find(x => x.place === 'manual');
   if (!g) { const ref = cg[0] || { mat: 'RCC', shape: 'rect', w: 0.6, d: 0.6 }; g = { tag: 'C' + (cg.length + 1), mat: ref.mat, shape: ref.shape, w: ref.w, d: ref.d, place: 'manual', sx: 8.4, sy: 8.4, qty: 0, pts: [] }; cg.push(g); }
   g.pts = g.pts || []; S.floor.colOn = true; return g;
 }
-$('#clearTrace').onclick = () => { tool.pts = []; S.floor.pts = []; S.floor.cores = []; S.floor.trace.img = null; invalidate(); setTool(null); view.floor = null; renderFloor(); };
+$('#clearTrace').onclick = () => { tool.pts = []; S.floor.pts = []; S.floor.cores = []; S.floor.trace.img = null; invalidate(); plateChanged(true); setTool(null); view.floor = null; renderFloor(); };
 $('#calibApply').onclick = () => {
   const [a, b] = tool.calib; if (!a || !b) return;
   const d = Math.hypot(b[0] - a[0], b[1] - a[1]), real = fromU(num($('#calibDist').value));
@@ -325,14 +340,38 @@ $('#calibApply').onclick = () => {
   S.floor.pts = S.floor.pts.map(p => [p[0] * k, p[1] * k]); tool.pts = tool.pts.map(p => [p[0] * k, p[1] * k]);
   S.floor.cores = S.floor.cores.map(c => ({ ...c, x: c.x * k, y: c.y * k, w: c.w * k, h: c.h * k }));
   (S.floor.columns || []).forEach(g => g.pts = (g.pts || []).map(p => [p[0] * k, p[1] * k]));
-  view.floor = null; invalidate(); setTool('outline');
+  view.floor = null; invalidate(); plateChanged(true); setTool('outline');
 };
-const snap = v => Math.round(v * 20) / 20;
-function orthoPt(p) {
-  const l = tool.pts[tool.pts.length - 1]; if (!l) return [snap(p[0]), snap(p[1])];
-  return Math.abs(p[0] - l[0]) > Math.abs(p[1] - l[1]) ? [snap(p[0]), l[1]] : [l[0], snap(p[1])];
+/* ---------- grid snapping (planning/snap.js): o = grid origin, e = the pointer or key event; Alt bypasses the grid ---------- */
+const gridSteps = () => S.unit === 'ft' ? [0.5, 1, 2].map(v => v * FT) : [0.1, 0.25, 0.5, 1];
+const toCm = v => Math.round(v * 100) / 100, snapOn = e => S.snap && !(e && e.altKey);
+const snapPt = (p, o, e) => snapOn(e) ? gridPoint(p, o, S.grid) : [toCm(p[0]), toCm(p[1])];
+const snapBy = (b, dx, dy, o, e) => snapOn(e) ? gridDelta(b, dx, dy, o, S.grid) : [toCm(dx), toCm(dy)];
+const snapAxis = (b, dx, dy, o, e) => { if (!snapOn(e)) return [dx, dy]; const q = gridDelta(b, dx, dy, o, S.grid); return [dx ? q[0] : 0, dy ? q[1] : 0]; };   // arrow keys and typed X / Y: the other axis stays
+const snapKey = (b, k, o, e) => { const st = S.grid * (e.shiftKey ? 5 : 1); return snapAxis(b, k === 'ArrowLeft' ? -st : k === 'ArrowRight' ? st : 0, k === 'ArrowUp' ? -st : k === 'ArrowDown' ? st : 0, o, e); };
+function snapSize(r0, h, dx, dy, o, min, e) {                 // the dragged edges go to the grid, and stay at least `min` from the opposite ones
+  if (!snapOn(e)) return resizeRect(r0, h, toCm(dx), toCm(dy), min);
+  const g = S.grid, r = gridResize(resizeRect(r0, h, dx, dy, min), h, o, g), more = v => v < min - 1e-6 ? Math.ceil((min - v) / g - 1e-6) * g : 0, mw = more(r.w), mh = more(r.h);
+  return { x: r.x - (h.includes('w') ? mw : 0), y: r.y - (h.includes('n') ? mh : 0), w: r.w + mw, h: r.h + mh };
 }
-function floorClick(p) {
+const dragged = (svg, p, p0) => Math.hypot(p[0] - p0[0], p[1] - p0[1]) >= Math.max(0.1, 3 / (svg.getScreenCTM() || { a: 30 }).a);   // a shaky click is not a drag
+const fieldStep = () => S.snap ? Math.round(toU(S.grid) * 1000) / 1000 : 0.05;
+function gridSync() {                                         // nearest step of the current unit, and the controls in both toolbars
+  if (!(S.grid > 0)) S.grid = 0.25; S.snap = S.snap !== false;
+  const l = gridSteps(); S.grid = l.reduce((a, v) => Math.abs(v - S.grid) < Math.abs(a - S.grid) ? v : a);
+  $$('[data-grid]').forEach(el => { el.innerHTML = l.map(v => `<option value="${v}">${Math.round(toU(v) * 100) / 100} ${uL()}</option>`).join(''); el.value = String(S.grid); });
+  $$('[data-snap]').forEach(b => { b.classList.toggle('on', S.snap); b.setAttribute('aria-pressed', S.snap); });
+}
+function gridSet(patch) { Object.assign(S, patch); gridSync(); if (S.step === 1) renderFloor(); else if (S.step === 5) renderPlan(); }
+$$('[data-grid]').forEach(el => el.onchange = () => gridSet({ grid: +el.value }));
+$$('[data-snap]').forEach(b => b.onclick = () => gridSet({ snap: !S.snap }));
+function floorO() { const f = S.floor; return f.method === 'trace' && (!f.pts || f.pts.length < 3) ? { x: 0, y: 0, w: 50, h: 35 } : bbox(floorPts(S)); }   // grid origin in Step 1
+
+function orthoPt(p, e) {
+  const l = tool.pts[tool.pts.length - 1], q = snapPt(p, floorO(), e); if (!l) return q;
+  return Math.abs(p[0] - l[0]) > Math.abs(p[1] - l[1]) ? [q[0], l[1]] : [l[0], q[1]];
+}
+function floorClick(p, e) {
   if (!tool.mode) { if (FS.sel) { FS.sel = null; renderFloor(); } return; }
   if (((tool.mode === 'calib' || tool.mode === 'outline') && S.floor.method !== 'trace')) return;
   if (tool.mode === 'calib') {
@@ -348,11 +387,11 @@ function floorClick(p) {
       if (Math.abs(l[0] - f[0]) < tol) { if (pv && Math.abs(pv[0] - l[0]) < 0.01) pv[0] = f[0]; l[0] = f[0]; }
       else if (Math.abs(l[1] - f[1]) < tol) { if (pv && Math.abs(pv[1] - l[1]) < 0.01) pv[1] = f[1]; l[1] = f[1]; }
       if (Math.abs(f[0] - l[0]) > 0.01 && Math.abs(f[1] - l[1]) > 0.01) pts.push([l[0], f[1]]);
-      S.floor.pts = pts; tool.pts = []; invalidate(); setTool(null); setStatus('Outline closed. Add cores if needed, then continue.');
+      S.floor.pts = pts; tool.pts = []; invalidate(); plateChanged(!!S.floor.trace.img); setTool(null); setStatus('Outline closed. Add cores if needed, then continue.');
       setTimeout(() => setStatus(''), 3500);
-    } else tool.pts.push(orthoPt(p));
+    } else tool.pts.push(orthoPt(p, e));
   } else if (tool.mode === 'excl') {
-    const q = [snap(p[0]), snap(p[1])];
+    const q = snapPt(p, floorO(), e);
     if (!tool.coreA) { tool.coreA = q; setStatus('Click the opposite corner.'); }
     else {
       const a = tool.coreA, w = Math.abs(q[0] - a[0]), h = Math.abs(q[1] - a[1]);
@@ -361,7 +400,7 @@ function floorClick(p) {
       tool.coreA = null; invalidate(); setStatus(`${EXCL[$('#exclDrawType').value].n} added. Draw another, change the type, or click the tool again to finish.`);
     }
   } else if (tool.mode === 'col') {
-    const g = manualColGroup(); g.pts.push([snap(p[0]), snap(p[1])]); invalidate();
+    const g = manualColGroup(); g.pts.push(snapPt(p, floorO(), e)); invalidate();
     setStatus(`${g.pts.length} column${g.pts.length > 1 ? 's' : ''} placed in ${g.tag}. Click the tool again to finish.`);
   }
   renderFloor();
@@ -373,7 +412,7 @@ const FS = { sel: null, undo: [], drag: null, cols: [] };
 const F_MIN = 0.3;
 function fPushUndo(withEntrance) {   // an import can also move the entrance; other floor edits leave it alone
   const f = S.floor;
-  FS.undo.push(JSON.stringify({ ...(withEntrance ? { ent: f.ent, entrances: (S.arch && S.arch.entrances) || null } : {}), cores: f.cores, coreMode: f.coreMode || null, columns: f.columns || [], colOn: f.colOn, method: f.method, pts: f.pts, trace: f.trace, balconies: f.balconies || null }));
+  FS.undo.push(JSON.stringify({ ...(withEntrance ? { ent: f.ent, entrances: (S.arch && S.arch.entrances) || null } : {}), cores: f.cores, coreMode: f.coreMode || null, columns: f.columns || [], colOn: f.colOn, method: f.method, pts: f.pts, trace: f.trace, balconies: f.balconies || null, plate: f.plate || null }));
   if (FS.undo.length > 40) FS.undo.shift();
 }
 function setEntrances(e) {   // per-layout entrance overrides; the key is only there when something is overridden
@@ -389,6 +428,7 @@ function fUndo() {
   if ('balconies' in d) { if (d.balconies) f.balconies = d.balconies; else delete f.balconies; }
   if (d.ent) { f.ent = d.ent; setEntrances(d.entrances); }
   if (outlineChanged) view.floor = null;
+  f.plate = d.plate || null; plateChanged();                  // the restored exclusions belong to the outline of that moment
   FS.sel = null; floorChanged();
 }
 function fBox() {
@@ -457,9 +497,9 @@ function fRemoveCol(c) {
 }
 function fMoveSel(dx, dy) {
   const s = FS.sel;
-  if (s.kind === 'ex') { const c = S.floor.cores[s.i]; c.x = Math.round((c.x + dx) * 100) / 100; c.y = Math.round((c.y + dy) * 100) / 100; return; }
+  if (s.kind === 'ex') { const c = S.floor.cores[s.i]; c.x = Math.round((c.x + dx) * 1000) / 1000; c.y = Math.round((c.y + dy) * 1000) / 1000; return; }
   const c = FS.cols[s.i], g = S.floor.columns[c.gi];
-  const nx = Math.round((c.x + dx) * 100) / 100, ny = Math.round((c.y + dy) * 100) / 100;
+  const nx = Math.round((c.x + dx) * 1000) / 1000, ny = Math.round((c.y + dy) * 1000) / 1000;
   if (c.pi != null) g.pts[c.pi] = [nx, ny];
   else { fRemoveCol(c); manualTwin(g).pts.push([nx, ny]); }
 }
@@ -482,6 +522,7 @@ function fDuplicate() {
   floorChanged();
 }
 $('#fDel').onclick = fDelete; $('#fSelDel').onclick = fDelete; $('#fRot').onclick = fRotate; $('#fDup').onclick = fDuplicate; $('#fUndo').onclick = fUndo;
+const fSelAt = () => FS.sel.kind === 'ex' ? S.floor.cores[FS.sel.i] : FS.cols[FS.sel.i];   // what goes on the grid: the corner of an exclusion, the centre of a column
 const floorDrag = {
   down(p, e) {
     if (tool.mode) return false;
@@ -494,21 +535,16 @@ const floorDrag = {
     drawFloorSel();
     return true;
   },
-  move(p) {
-    const d = FS.drag; if (!d) return;
-    const dx = snap(p[0] - d.p0[0]), dy = snap(p[1] - d.p0[1]);
+  move(p, e) {
+    const d = FS.drag; if (!d || (!d.moved && !dragged($('#floorSvg'), p, d.p0))) return;
+    const rx = p[0] - d.p0[0], ry = p[1] - d.p0[1], o = floorO();
     if (d.mode === 'resize') {
-      let { x, y, w, h } = d.r0;
-      if (d.h.includes('w')) { const nx = Math.min(x + dx, x + w - F_MIN); w = x + w - nx; x = nx; }
-      if (d.h.includes('e')) w = Math.max(F_MIN, w + dx);
-      if (d.h.includes('n')) { const ny = Math.min(y + dy, y + h - F_MIN); h = y + h - ny; y = ny; }
-      if (d.h.includes('s')) h = Math.max(F_MIN, h + dy);
-      d.r = { x, y, w, h }; d.moved = true;
+      d.r = snapSize(d.r0, d.h, rx, ry, o, F_MIN, e); d.moved = true; const { x, y, w, h } = d.r;
       const layer = $('#floorSvg #fSel'), bad = fClash(d.r, FS.sel.i), col = bad ? '#C0392B' : '#1F5FBF';
       layer.innerHTML = `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${col}" fill-opacity=".12" stroke="${col}" stroke-width="0.08" stroke-dasharray="0.3 0.18"/>`;
       fHintText(d.r, bad); $('#fSelDel').hidden = true; return;
     }
-    if (!d.moved && Math.abs(dx) + Math.abs(dy) < 0.1) return;
+    const [dx, dy] = snapBy(fSelAt(), rx, ry, o, e);
     if (!d.moved) { d.moved = true; $('#fSelDel').hidden = true; }
     d.dx = dx; d.dy = dy;
     const t = `translate(${dx} ${dy})`;
@@ -527,7 +563,7 @@ const floorDrag = {
     renderFloor();
   }
 };
-panZoom($('#floorSvg'), 'floor', floorClick, () => !tool.mode, p => { if (tool.mode) { tool.hover = p; renderFloorOverlay(); } }, floorDrag);
+panZoom($('#floorSvg'), 'floor', floorClick, () => !tool.mode, (p, e) => { if (tool.mode) { tool.hover = p; tool.alt = e.altKey; renderFloorOverlay(); } }, floorDrag);
 $('#floorSvg').addEventListener('contextmenu', e => {
   if (tool.mode || !e.target.closest || !e.target.closest('.bel')) return;
   e.preventDefault(); floorDrag.down(svgPt($('#floorSvg'), e), { target: e.target }); floorDrag.up();
@@ -535,7 +571,7 @@ $('#floorSvg').addEventListener('contextmenu', e => {
 if (window.ResizeObserver) new ResizeObserver(() => fPositionDel()).observe($('#floorSvg'));
 
 function renderFloor() {
-  syncFloorInputs();
+  syncFloorInputs(); if ($('#plateMsg')) $('#plateMsg').textContent = REFIT.ok ? '' : REFIT.message;
   const svg = $('#floorSvg'), f = S.floor, t = f.trace;
   const usingTrace = f.method === 'trace';
   const hasPoly = !(usingTrace && (!f.pts || f.pts.length < 3));
@@ -544,24 +580,27 @@ function renderFloor() {
   if (usingTrace && t.img) { const x2 = Math.max(b.x + b.w, t.imgW), y2 = Math.max(b.y + b.h, t.imgH); b = { x: Math.min(0, b.x), y: Math.min(0, b.y), w: x2 - Math.min(0, b.x), h: y2 - Math.min(0, b.y) }; }
   if (!view.floor) view.floor = fitVB(b);
   applyVB(svg, 'floor');
-  const sw = Math.max(b.w, b.h) / 400;
+  const sw = Math.max(b.w, b.h) / 400, o = floorO(), g = S.grid, gx = o.x - Math.ceil((o.x - b.x) / g - 1e-6) * g, gy = o.y - Math.ceil((o.y - b.y) / g - 1e-6) * g;   // the grid starts at the outline and also covers a larger image
   let h = `<defs>
     <pattern id="g1" width="1" height="1" patternUnits="userSpaceOnUse"><path d="M1 0H0V1" fill="none" stroke="#EEF1F5" stroke-width="${sw * 0.6}"/></pattern>
-    <pattern id="g5" width="5" height="5" patternUnits="userSpaceOnUse"><rect width="5" height="5" fill="url(#g1)"/><path d="M5 0H0V5" fill="none" stroke="#DDE3EA" stroke-width="${sw}"/></pattern>
+    <pattern id="g5" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="translate(${o.x} ${o.y}) scale(${fromU(1)})"><rect width="5" height="5" fill="url(#g1)"/><path d="M5 0H0V5" fill="none" stroke="#DDE3EA" stroke-width="${sw}"/></pattern>
     <pattern id="hatch" width="0.6" height="0.6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="0.6" height="0.6" fill="#E3E6EA"/><line x1="0" y1="0" x2="0" y2="0.6" stroke="#9AA3AD" stroke-width="0.08"/></pattern>
   </defs>
   <rect x="-500" y="-500" width="1200" height="1200" fill="url(#g5)"/>`;
   if (usingTrace && t.img) h += `<image href="${t.img}" x="0" y="0" width="${t.imgW}" height="${t.imgH}" preserveAspectRatio="none" opacity="${t.op}"/>`;
+  h += gridSVG({ x: gx, y: gy, w: b.x + b.w - gx, h: b.y + b.h - gy }, g);
   if (pts.length) {
-    h += `<polygon points="${pts.map(p => p.join(',')).join(' ')}" fill="rgba(31,95,191,.06)" stroke="#1B2430" stroke-width="${sw * 2.2}" stroke-linejoin="miter"/>`;
+    h += `<polygon class="fp-outline" pathLength="1" points="${pts.map(p => p.join(',')).join(' ')}" fill="rgba(31,95,191,.06)" stroke="#1B2430" stroke-width="${sw * 2.2}" stroke-linejoin="miter"/>`;
     // edge dimensions
-    const fs = Math.max(b.w, b.h) / 55;
+    const fs = Math.max(b.w, b.h) / 55, en = entrancePt(S, pts);
     pts.forEach((p, i) => {
       const q = pts[(i + 1) % pts.length], len = Math.hypot(q[0] - p[0], q[1] - p[1]); if (len < 1) return;
       const mx = (p[0] + q[0]) / 2, my = (p[1] + q[1]) / 2;
       const nx = -(q[1] - p[1]) / len, ny = (q[0] - p[0]) / len;
       const cx = b.x + b.w / 2, cy = b.y + b.h / 2, s = ((mx - cx) * nx + (my - cy) * ny) > 0 ? 1 : -1;
-      h += `<text x="${mx + nx * s * fs * 1.1}" y="${my + ny * s * fs * 1.1}" font-size="${fs}" text-anchor="middle" dominant-baseline="middle" fill="#5E6B7A">${fmtL(len)}</text>`;
+      const off = fs * (Math.hypot(mx - en[0], my - en[1]) < fs * 3 ? 2.2 : 1.1), tx = mx + nx * s * off, ty = my + ny * s * off;   // clear of the entrance marker
+      const turn = Math.abs(q[0] - p[0]) < Math.abs(q[1] - p[1]) * 0.2 ? ` transform="rotate(-90 ${tx} ${ty})"` : '';   // along an upright wall, not across it
+      h += `<text x="${tx}" y="${ty}"${turn} font-size="${fs}" text-anchor="middle" dominant-baseline="middle" fill="#5E6B7A">${fmtL(len)}</text>`;
     });
   }
   f.cores.forEach((c, i) => h += exclSVG(c, sw * 1.4, i));
@@ -599,9 +638,9 @@ function colSVG(c, i) {
 }
 function renderFloorOverlay() {
   const g = $('#floorSvg #overlay'); if (!g) return;
-  const sw = (view.floor ? view.floor[2] : 50) / 400; let h = '';
+  const sw = (view.floor ? view.floor[2] : 50) / 400, ev = { altKey: tool.alt }; let h = '';
   if (tool.mode === 'outline' && tool.pts.length) {
-    const pts = tool.pts.slice(); if (tool.hover) pts.push(orthoPt(tool.hover));
+    const pts = tool.pts.slice(); if (tool.hover) pts.push(orthoPt(tool.hover, ev));
     h += `<polyline points="${pts.map(p => p.join(',')).join(' ')}" fill="none" stroke="#1F5FBF" stroke-width="${sw * 2}" stroke-dasharray="${sw * 6} ${sw * 3}"/>`;
     tool.pts.forEach((p, i) => h += `<circle cx="${p[0]}" cy="${p[1]}" r="${sw * (i ? 3 : 5)}" fill="${i ? '#1F5FBF' : '#C0392B'}"/>`);
   }
@@ -611,7 +650,7 @@ function renderFloorOverlay() {
     if (tool.calib.length === 2) h += `<line x1="${tool.calib[0][0]}" y1="${tool.calib[0][1]}" x2="${tool.calib[1][0]}" y2="${tool.calib[1][1]}" stroke="#C0392B" stroke-width="${sw * 2}"/>`;
   }
   if (tool.mode === 'excl' && tool.coreA && tool.hover) {
-    const a = tool.coreA, q = tool.hover;
+    const a = tool.coreA, q = snapPt(tool.hover, floorO(), ev);
     h += `<rect x="${Math.min(a[0], q[0])}" y="${Math.min(a[1], q[1])}" width="${Math.abs(q[0] - a[0])}" height="${Math.abs(q[1] - a[1])}" fill="rgba(90,100,110,.2)" stroke="#5E6B7A" stroke-width="${sw * 1.5}"/>`;
   }
   g.innerHTML = h;
@@ -625,7 +664,7 @@ $('#styleCards').innerHTML = Object.entries(STYLES).map(([k, s]) => `<button cla
 $$('#styleCards .style-card').forEach(b => b.onclick = () => { S.profile.style = b.dataset.style; S.profile.sharing = STYLES[b.dataset.style].sharing; invalidate(); renderProfile(); });
 $$('#modeSeg button').forEach(b => b.onclick = () => { S.profile.mode = b.dataset.mode; renderProfile(); });
 const pInputs = { hc: '#hc', growth: '#growth', cxo: '#cxo', dir: '#dir', mgr: '#mgr', circ: '#circ', aisle: '#aisle', roomDepth: '#roomDepth' };
-Object.entries(pInputs).forEach(([k, s]) => $(s).addEventListener('change', e => { S.profile[k] = Math.max(0, num(e.target.value)); if (k === 'hc') S.profile.hc = Math.max(1, Math.round(S.profile.hc)); invalidate(); renderProfile(); }));
+Object.entries(pInputs).forEach(([k, s]) => $(s).addEventListener('change', e => { if (k === 'hc' && !(num(e.target.value) >= 1)) return; S.profile[k] = Math.max(0, num(e.target.value)); if (k === 'hc') S.profile.hc = Math.max(1, Math.round(S.profile.hc)); invalidate(); renderProfile(); }));
 $('#sharing').oninput = e => { S.profile.sharing = +e.target.value; invalidate(); renderProfileLive(); };
 $('#region').onchange = e => { const b = BENCH.find(x => x.id === e.target.value); S.profile.region = b.id; S.profile.density = b.typ; [S.profile.deskW, S.profile.deskD] = b.desk; invalidate(); renderProfile(); };
 $('#density').onchange = e => { S.profile.density = Math.max(1, fromUA(num(e.target.value))); renderProfile(); };
@@ -655,30 +694,35 @@ function renderProfileLive() {
       <div style="margin-top:8px"><button class="btn sm primary" id="useMax">Use ${maxHc} as headcount</button></div>`;
     $('#useMax').onclick = () => { p.hc = maxHc; p.growth = 0; invalidate(); renderProfile(); };
   } else box.style.display = 'none';
-  $('#profileKpis').innerHTML = [
+  kpiShow('#profileKpis', [
     ['Planned headcount', P.hc, `incl. ${p.growth}% growth`],
     ['Workstations', P.desks, `${P.open} open-plan staff × ${p.sharing}`],
     ['Private cabins', P.lead, 'CXO + Director + Manager'],
     ['Usable area / person', `${r1(toUA(pr.densityAvail))} ${uA()}`, `available on this floor`]
-  ].map(k => `<div class="kpi"><small>${k[0]}</small><b>${k[1]}</b><em>${k[2]}</em></div>`).join('');
+  ]);
   $('#benchChart').innerHTML = benchSVG(pr, false);
 }
+function kpiShow(id, list) {   // the figures that changed since the last draw flash once
+  const el = $(id), old = el._v; el._v = list.map(k => String(k[1]));
+  el.innerHTML = list.map((k, i) => `<div class="kpi"><small>${k[0]}</small><b${old && old[i] !== el._v[i] ? ' class="bump"' : ''}>${k[1]}</b><em>${k[2]}</em></div>`).join('');
+}
 function benchSVG(pr, both) {
-  const W = 640, rowH = 30, top = 26, left = 200, right = 20, n = BENCH.length, H = top + n * rowH + 30;
+  const box = $(both ? '#benchChart2' : '#benchChart'), W = clamp((box && box.clientWidth) || 640, 330, 1400);   // drawn at the width it is shown, so the text keeps its size
+  const rowH = 30, top = both ? 40 : 26, left = W < 480 ? 160 : 200, right = 20, n = BENCH.length, H = top + n * rowH + 30;
   const maxV = 22, x = v => left + (W - left - right) * Math.min(v, maxV) / maxV;
   const fmt = v => S.unit === 'ft' ? Math.round(v * SQFT) : r1(v);
   let h = `<svg viewBox="0 0 ${W} ${H}" font-size="12" font-family="inherit">`;
-  for (let v = 0; v <= maxV; v += 2) h += `<line x1="${x(v)}" x2="${x(v)}" y1="${top - 6}" y2="${H - 26}" stroke="#EEF1F5"/><text x="${x(v)}" y="${H - 10}" text-anchor="middle" fill="#5E6B7A">${fmt(v)}</text>`;
-  h += `<text x="${W - right}" y="14" text-anchor="end" fill="#5E6B7A">${uA()} per person</text>`;
+  for (let v = 0; v <= maxV; v += W < 480 ? 4 : 2) h += `<line x1="${x(v)}" x2="${x(v)}" y1="${top - 6}" y2="${H - 26}" stroke="#EEF1F5"/><text x="${x(v)}" y="${H - 10}" text-anchor="middle" fill="#5E6B7A">${fmt(v)}</text>`;
+  h += `<text x="${left - 10}" y="${H - 10}" text-anchor="end" fill="#5E6B7A">${uA()} per person</text>`;   // on the axis row, clear of the marker labels
   BENCH.forEach((b, i) => {
     const y = top + i * rowH, sel = b.id === S.profile.region;
     h += `<text x="${left - 10}" y="${y + 15}" text-anchor="end" fill="${sel ? '#1F5FBF' : '#1B2430'}" font-weight="${sel ? 700 : 400}">${esc(b.name)}</text>`;
-    h += `<rect x="${x(b.lo)}" y="${y + 7}" width="${x(b.hi) - x(b.lo)}" height="12" rx="6" fill="${sel ? '#9DBBEA' : '#D5DCE5'}"/>`;
+    h += `<rect class="b-bar" x="${x(b.lo)}" y="${y + 7}" width="${x(b.hi) - x(b.lo)}" height="12" rx="6" fill="${sel ? '#9DBBEA' : '#D5DCE5'}"/>`;
     h += `<line x1="${x(b.typ)}" x2="${x(b.typ)}" y1="${y + 4}" y2="${y + 22}" stroke="${sel ? '#1F5FBF' : '#5E6B7A'}" stroke-width="2"/>`;
   });
-  const mark = (v, col, lab, dy) => `<line x1="${x(v)}" x2="${x(v)}" y1="${top - 4}" y2="${H - 26}" stroke="${col}" stroke-width="2" stroke-dasharray="4 3"/><text x="${x(v) + 4}" y="${top - 8 + dy}" fill="${col}" font-weight="700">${lab} ${fmt(v)}</text>`;
+  const mark = (v, col, lab, dy) => { const flip = x(v) > W - 125; return `<g class="b-mark"><line x1="${x(v)}" x2="${x(v)}" y1="${top - 4}" y2="${H - 26}" stroke="${col}" stroke-width="2" stroke-dasharray="4 3"/><text x="${x(v) + (flip ? -4 : 4)}" y="${top - 10 + dy}" text-anchor="${flip ? 'end' : 'start'}" fill="${col}" font-weight="700">${lab} ${fmt(v)}</text></g>`; };
   h += mark(pr.densityAvail, '#1E8E5A', 'Available', 0);
-  if (both) h += mark(pr.densityProg, '#C0392B', 'Program', 0 + (Math.abs(x(pr.densityAvail) - x(pr.densityProg)) < 120 ? 12 : 0));
+  if (both) h += mark(pr.densityProg, '#C0392B', 'Program', -15);   // its own line above, so the two labels never meet
   return h + '</svg>';
 }
 
@@ -732,14 +776,14 @@ function renderProgram() {
   const pr = program(S), P = pr.P, b = BENCH.find(x => x.id === S.profile.region);
   const fitPct = pr.fit * 100, cls = pr.fit <= 0.92 ? 'ok' : pr.fit <= 1.0 ? 'warn' : 'bad';
   const dStat = pr.densityProg < b.lo ? ['warn', 'Denser than benchmark'] : pr.densityProg > b.hi ? ['warn', 'More generous than benchmark'] : ['ok', 'Within benchmark'];
-  $('#fitKpis').innerHTML = [
+  kpiShow('#fitKpis', [
     ['Required (gross)', fmtA(pr.gross), `net ${fmtA(pr.net)} + ${S.profile.circ}% circulation`],
     ['Usable available', fmtA(pr.usable), fmtAalt(pr.usable)],
     ['Space utilisation', `${Math.round(fitPct)}%`, `<span class="pill ${cls}">${cls === 'ok' ? 'Fits' : cls === 'warn' ? 'Tight' : 'Over capacity'}</span>`],
     ['Program per person', `${r1(toUA(pr.densityProg))} ${uA()}`, `<span class="pill ${dStat[0]}">${dStat[1]}</span>`],
     ['Meeting seats / 100 ppl', Math.round(pr.meetSeats / P.hc * 100), 'enclosed rooms'],
     ['Collab : focus', `${Math.round(pr.collabArea / (pr.collabArea + pr.focusArea || 1) * 100)} : ${Math.round(pr.focusArea / (pr.collabArea + pr.focusArea || 1) * 100)}`, 'share of area']
-  ].map(k => `<div class="kpi"><small>${k[0]}</small><b>${k[1]}</b><em>${k[2]}</em></div>`).join('');
+  ]);
 
   let cat = '', h = `<tr><th>Zone</th><th class="n">Qty</th><th class="n">Size each</th><th class="n">Net area</th><th class="n">% of net</th></tr>`;
   pr.rows.filter(r => r.on).forEach(r => {
@@ -779,7 +823,7 @@ function renderProgram() {
 function zoneColor(z) { return z.cat ? CATS[z.cat] : { c: '#F3F4F6', s: '#9AA3AD' }; }
 function planSVGString(plan, opt) {
   opt = opt || {};
-  if (opt.detail && typeof detailPlanSVG === 'function' && !plan.floorKind) { try { return detailPlanSVG(S.floor.annot ? { ...plan, annot: S.floor.annot } : plan, opt); } catch (e) { console.warn('Detailed drawing skipped:', e); } }
+  if (opt.detail && typeof detailPlanSVG === 'function') { try { return detailPlanSVG(S.floor.annot ? { ...plan, annot: S.floor.annot } : plan, opt); } catch (e) { console.warn('Detailed drawing skipped:', e); } }
   const b = plan.bb, fsBase = Math.max(b.w, b.h) / 90;
   let h = `<defs><pattern id="hatchP" width="0.6" height="0.6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="0.6" height="0.6" fill="#E3E6EA"/><line x1="0" y1="0" x2="0" y2="0.6" stroke="#9AA3AD" stroke-width="0.08"/></pattern>
     <pattern id="spareP" width="0.8" height="0.8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="0.8" height="0.8" fill="#FAFAFA"/><line x1="0" y1="0" x2="0" y2="0.8" stroke="#E0E3E7" stroke-width="0.1"/></pattern></defs>`;
@@ -790,6 +834,7 @@ function planSVGString(plan, opt) {
     if (z.zid === 'SPARE') { h += `<rect data-i="${i}" data-z="${i}" class="zone" x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" fill="url(#spareP)" stroke="#C9CED6" stroke-width="0.04" stroke-dasharray="0.3 0.2"/>`; return; }
     h += `<rect data-i="${i}" data-z="${i}" class="zone" x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" fill="${col.c}" fill-opacity="${z.enclosed ? 0.85 : 0.55}" stroke="${z.enclosed ? '#2B3440' : col.s}" stroke-width="${z.enclosed ? 0.12 : 0.05}" ${z.enclosed ? '' : 'stroke-dasharray="0.35 0.2"'} style="cursor:pointer"/>`;
   });
+  h += opt.grid || '';
   if (opt.furn !== false) {
     plan.zones.forEach((z, zi) => (z.furn || []).forEach((f, fi) => {
       const da = `class="furn" data-z="${zi}" data-f="${fi}"`;
@@ -816,20 +861,27 @@ function planSVGString(plan, opt) {
   h += `<circle cx="${e[0]}" cy="${e[1]}" r="${er}" fill="#1F5FBF" style="pointer-events:none"/><text x="${e[0]}" y="${e[1]}" font-size="${er * 1.1}" fill="#fff" text-anchor="middle" dominant-baseline="central" font-weight="700" style="pointer-events:none">E</text>`;
   return h;
 }
+function deskShort(plan) {                                  // the headcount does not fit: how far off it is, and what would close the gap
+  const P = plan.prog.P, part = plan.desksPlaced / plan.desksReq, people = Math.floor((P.hc || 0) * part);
+  return `${plan.desksPlaced} of ${plan.desksReq} desks fit. To fit everyone: ${people >= 1 ? `plan for about ${people} people, ` : 'plan for fewer people, '}raise desk sharing or choose a smaller desk in Step 2, switch off optional areas in Step 3, or enlarge the floor in Step 1.`;
+}
 function renderPlan() {
+  if (layoutHidden()) { if (S.step === 5) showInputs(); return; }
+  hideInputs();
   if (!PLAN) { PLAN = buildPlan(S); PLAN.sig = planSig(); }
   if (typeof archRefresh === 'function') { try { archRefresh(PLAN, S); } catch (e) { console.warn('Architectural checks skipped:', e); } }
   const svg = $('#planSvg'), plan = PLAN;
   if (!view.plan) view.plan = fitVB(floorBox(plan));
   applyVB(svg, 'plan');
   svg.setAttribute('font-family', 'Segoe UI, Arial, sans-serif');
-  svg.innerHTML = planSVGString(plan, showF) + '<g id="selLayer" style="pointer-events:none"></g>';
+  svg.innerHTML = planSVGString(plan, { ...showF, grid: gridSVG(plan.bb, S.grid) }) + '<g id="selLayer" style="pointer-events:none"></g>';
   if (!ED.on) svg.querySelectorAll('rect.zone').forEach(el => el.addEventListener('click', () => { const z = plan.zones[+el.dataset.i]; if (z.zid !== 'SPARE') showZone(z); }));
   drawSel(); if (typeof dtuPreview === 'function') dtuPreview();
   const pr = plan.prog;
   const seatsMeet = plan.zones.filter(z => ['Z-06', 'Z-07', 'Z-08', 'Z-09'].includes(z.zid)).reduce((s, z) => s + (z.placedN || 0), 0);
   $('#planStats').innerHTML = `<b>${plan.desksPlaced}</b> / ${plan.desksReq} desks · <b>${plan.zones.filter(z => z.enclosed).length}</b> rooms · ${seatsMeet} meeting seats · ${pr.P.hc} people`;
-  $('#planWarn').innerHTML = plan.warnings.length ? `<b>Notes</b><ul style="margin:6px 0 0;padding:0">${plan.warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul>` : '';
+  const short = plan.desksReq > plan.desksPlaced, notes = short ? [deskShort(plan), ...plan.warnings.filter(w => !/^Only \d+ of \d+ workstations fit/.test(w))] : plan.warnings;
+  $('#planWarn').innerHTML = notes.length ? `<b>Notes</b><ul style="margin:6px 0 0;padding:0">${notes.map(w => `<li>${esc(w)}</li>`).join('')}</ul>` : '';
   const used = [...new Set(plan.zones.map(z => z.cat).filter(Boolean))];
   $('#legend').innerHTML = used.map(c => `<span><span class="sw" style="background:${CATS[c].c};border-color:${CATS[c].s}"></span>${esc(c)}</span>`).join('') + [...new Set(plan.cores.map(c => EXCL[c.type] ? c.type : 'core'))].map(t => `<span><span class="sw" style="background:${EXCL[t].c};border-color:${EXCL[t].k}"></span>${esc(EXCL[t].n)}</span>`).join('') + (plan.cols.length ? `<span><span class="sw" style="background:#2B3440"></span>Column (${plan.cols.length})</span>` : '') + `<span><span class="sw" style="background:#F4F5F7"></span>Corridor</span>`;
   const items = boq(plan);
@@ -839,11 +891,13 @@ function renderPlan() {
     h += `<tr><td>${esc(i.name)}<br><small style="color:var(--muted)">${i.dims} mm</small></td><td class="n">${i.qty}</td></tr>`;
   });
   $('#boqBox').innerHTML = h + '</table>';
+  $('#edUndo').disabled = !ED.undo.length; $('#edRedo').disabled = !(ED.undo.redo || []).length;
   floorCheckSoon();
   if (typeof renderOptions === 'function') { try { renderOptions(); } catch (e) { console.warn('Layout options skipped:', e); } }
-  if (!ED.sel && !(ED.on && (ED.bsel || selDoor()))) $('#zoneInfo').innerHTML = `<p class="hint" style="margin:0">${ED.on ? 'Click a room, a door, a piece of furniture, a column or a lift / stair / washroom to select it. Drag to move; use Remove (or Del) to take it off the plan. Right-click also selects.' : 'Click any zone on the plan to see its furniture and specification. Use <b>Edit</b> to move rooms and furniture.'}</p>`;
+  if (!ED.sel && !(ED.on && (ED.bsel || selDoor()))) $('#zoneInfo').innerHTML = `<p class="hint" style="margin:0">${ED.on ? 'Click a room, a door, a piece of furniture, a column or a lift / stair / washroom to select it. Drag to move it. Its actions appear next to it on the plan.' : 'Click any zone on the plan to see its furniture and specification. Use <b>Edit layout</b> to move rooms and furniture.'}</p>`;
 }
 function showZone(z) {
+  sideTab('inspect');
   const zd = ZONES.find(x => x.id === z.zid); if (!zd) return;
   const counts = {}; (z.furn || []).forEach(f => counts[f.t] = (counts[f.t] || 0) + 1);
   $('#zoneInfo').innerHTML = `<h3><span class="sw" style="background:${CATS[zd.cat].c};border-color:${CATS[zd.cat].s}"></span>${esc(z.label)}</h3>
@@ -851,26 +905,39 @@ function showZone(z) {
     <table class="t">${Object.entries(counts).map(([t, n]) => `<tr><td>${esc(FURN[t]?.n || t)}</td><td class="n">${n}</td></tr>`).join('')}</table>
     <p class="hint" style="margin-top:10px">${esc(zd.spec)}</p>`;
 }
-$('#tglFurn').onclick = e => { showF.furn = !showF.furn; e.target.classList.toggle('on', showF.furn); renderPlan(); };
-$('#tglLabels').onclick = e => { showF.labels = !showF.labels; e.target.classList.toggle('on', showF.labels); renderPlan(); };
+$('#tglFurn').onclick = e => { showF.furn = !showF.furn; e.currentTarget.classList.toggle('on', showF.furn); renderPlan(); };
+$('#tglLabels').onclick = e => { showF.labels = !showF.labels; e.currentTarget.classList.toggle('on', showF.labels); renderPlan(); };
 $('#regen').onclick = e => {
   const b = e.currentTarget;
-  if (PLAN && PLAN.edited && !b.dataset.arm) { b.dataset.arm = '1'; b.textContent = 'Click again to discard edits'; setTimeout(() => { delete b.dataset.arm; b.textContent = 'Regenerate'; }, 3500); return; }
-  delete b.dataset.arm; b.textContent = 'Regenerate';
+  if (PLAN && PLAN.edited && !b.dataset.arm) { b.dataset.arm = '1'; btnText(b, 'Click again to discard edits'); setTimeout(() => { delete b.dataset.arm; btnText(b, 'Regenerate'); }, 3500); return; }
+  delete b.dataset.arm; btnText(b, 'Regenerate');
   PLAN = buildPlan(S); PLAN.sig = planSig(); ED.sel = null; ED.bsel = ED.dsel = null; ED.undo = []; renderPlan();
 };
 
 /* ---------- layout editing: select, drag, rotate, duplicate, delete, undo ---------- */
 const ED = { on: true, sel: null, bsel: null, dsel: null, undo: [], drag: null, tool: null };   // editing is on by default
-function planSig() { const a = [{ ...S.floor, trace: { ...S.floor.trace, img: null } }, S.profile, S.zones]; if (S.arch) a.push(S.arch); return JSON.stringify(a); }
-const edSnap = v => Math.round(v * 20) / 20;
+function planSig() { const a = [{ ...S.floor, trace: { ...S.floor.trace, img: null }, plate: undefined }, S.profile, S.zones]; if (S.arch) a.push(S.arch); return JSON.stringify(a); }
+const edSnap = v => Math.round(v * 20) / 20;                  // sizes of new areas; positions use the grid
+/* The redo list hangs on the undo list, so replacing or swapping ED.undo (new layout, other floor) takes it along. ED.cut = the redo list the last pushUndo() cleared. */
 function pushUndo() {
-  const p = PLAN;
-  ED.undo.push(JSON.stringify({ zones: p.zones, pts: p.pts, cores: p.cores, cols: p.cols, corridors: p.corridors, ent: p.ent, bb: p.bb, rot: p.rot, edited: p.edited, desksPlaced: p.desksPlaced, layoutRot: S.layoutRot || 0, arch: p.arch || null, warnings: p.warnings, archLines: p.archLines || [], variant: p.variant, entrances: (S.arch && S.arch.entrances) || null, option: (S.arch && S.arch.variant) || null }));
+  ED.cut = ED.undo.redo; ED.undo.redo = []; ED.undo.push(edState());
   if (ED.undo.length > 40) ED.undo.shift();
 }
-function edUndo() {
+function edDrop() { ED.undo.pop(); ED.undo.redo = ED.cut || []; }   // the edit was refused before it changed anything
+function edState() {
+  const p = PLAN;
+  return JSON.stringify({ zones: p.zones, pts: p.pts, cores: p.cores, cols: p.cols, corridors: p.corridors, ent: p.ent, bb: p.bb, rot: p.rot, edited: p.edited, desksPlaced: p.desksPlaced, layoutRot: S.layoutRot || 0, arch: p.arch || null, warnings: p.warnings, archLines: p.archLines || [], variant: p.variant, entrances: (S.arch && S.arch.entrances) || null, option: (S.arch && S.arch.variant) || null });
+}
+function edUndo(refused) {                                   // refused = true: roll back a rejected edit, nothing to redo
   const s = ED.undo.pop(); if (!s) { toast('Nothing to undo.'); return; }
+  if (refused === true) ED.undo.redo = ED.cut || []; else (ED.undo.redo = ED.undo.redo || []).push(edState());
+  edRestore(s);
+}
+function edRedo() {
+  const s = (ED.undo.redo || []).pop(); if (!s) { toast('Nothing to redo.'); return; }
+  ED.undo.push(edState()); edRestore(s);
+}
+function edRestore(s) {
   const d = JSON.parse(s); S.layoutRot = d.layoutRot; delete d.layoutRot;
   const { entrances, option } = d, cur = S.arch || {}; delete d.entrances; delete d.option;   // the option in use and its entrance live in S.arch, so they are undone with the plan
   Object.assign(PLAN, d);
@@ -878,7 +945,7 @@ function edUndo() {
     setEntrances(entrances); if (option !== (cur.variant || null)) { S.arch = { ...(S.arch || {}), variant: option }; if (!option) delete S.arch.variant; }
     PLAN.sig = planSig();
   }
-  if (ED.sel && !PLAN.zones[ED.sel.z]) ED.sel = null;
+  if (ED.sel && (!PLAN.zones[ED.sel.z] || (ED.sel.f && ED.sel.f.some(i => !(PLAN.zones[ED.sel.z].furn || [])[i])))) ED.sel = null;
   ED.bsel = ED.dsel = null;
   renderPlan();
 }
@@ -937,19 +1004,21 @@ function positionDel() {
   if (!b || S.step !== 5) { btn.hidden = true; return; }
   const svg = $('#planSvg'), m = svg.getScreenCTM(), wrap = svg.parentElement.getBoundingClientRect();
   if (!m) { btn.hidden = true; return; }
-  const pt = svg.createSVGPoint(); pt.x = b.x + b.w; pt.y = b.y; const q = pt.matrixTransform(m);
-  btn.textContent = '× ' + delLabel(); btn.hidden = false;
-  const bw = btn.offsetWidth, x = clamp(q.x - wrap.left - bw + 6, 6, wrap.width - bw - 6), y = clamp(q.y - wrap.top - 34, 6, wrap.height - 34);
-  btn.style.left = x + 'px'; btn.style.top = y + 'px';
+  const at = (x, y) => { const p = svg.createSVGPoint(); p.x = x; p.y = y; return p.matrixTransform(m); }, q = at(b.x + b.w, b.y), q2 = at(b.x + b.w, b.y + b.h);
+  $('#edRot').hidden = $('#edDup').hidden = !!ED.bsel; $('#edDel').title = delLabel() + ' (Del)'; btn.hidden = false;
+  const bw = btn.offsetWidth, bh = btn.offsetHeight, over = q.y - wrap.top - bh - 14, under = q2.y - wrap.top + 14;   // above the object, below it when there is no room
+  btn.style.left = clamp(q.x - wrap.left - bw + 6, 6, Math.max(6, wrap.width - bw - 6)) + 'px';
+  btn.style.top = (over >= 6 ? over : under + bh + 6 <= wrap.height ? under : clamp(over, 6, wrap.height - bh - 6)) + 'px';
 }
 function drawSel() {
   const layer = $('#planSvg #selLayer'); if (!layer) return;
-  const b = ED.on ? selBox() : null, hint = $('#edHint');
+  const b = ED.on ? selBox() : null, hint = $('#edHint'), key = ED.on && (ED.sel || ED.bsel || ED.dsel) ? JSON.stringify([ED.sel, ED.bsel, ED.dsel]) : '';
+  if (key !== ED.shown) { ED.shown = key; if (key) sideTab('inspect'); }   // something new was selected
   if (ED.on && ED.bsel && bselBox()) {
     const r = bselBox(), pad = 0.15;
     layer.removeAttribute('transform');
     layer.innerHTML = `<rect x="${r.x - pad}" y="${r.y - pad}" width="${r.w + 2 * pad}" height="${r.h + 2 * pad}" fill="#C0392B" fill-opacity=".08" stroke="#C0392B" stroke-width="0.08" stroke-dasharray="0.3 0.18"/>`;
-    hint.classList.remove('bad'); hint.textContent = `Selected ${bselName()} · ${fmtL(r.w)} × ${fmtL(r.h)} · press Del or use Remove`;
+    hint.classList.remove('bad'); hint.textContent = `Selected ${bselName()} · ${fmtL(r.w)} × ${fmtL(r.h)} · press Del to remove`;
     $('#zoneInfo').innerHTML = `<h3>${esc(bselName().replace(/^./, c => c.toUpperCase()))}</h3>
       <p class="hint">Building element. Removing it changes this layout only; the floor plate in Step 1 and its area statement stay as they are.</p>
       <button class="btn sm" id="bselRemove" style="color:var(--bad)">× ${esc(delLabel())}</button>`;
@@ -990,14 +1059,17 @@ function drawSel() {
   if (!ED.sel.f) { zoneProps(z, ED.sel.z); if (z.enclosed) drawingField('Partition type', { '': 'Default', light: 'Lightweight', block: 'Blockwork', double: 'Double blockwork', glass: 'Glazed' }, z.wallType || '', v => { if (v) z.wallType = v; else delete z.wallType; }); if (typeof detailRoomFields === 'function') detailRoomFields(z); }
   else if (ED.sel.f) {
     const counts = {}; selItems().forEach(f => counts[f.t] = (counts[f.t] || 0) + 1);
-    $('#zoneInfo').innerHTML = `<h3>Selected furniture</h3><p class="hint">${esc(z.label)} · drag to move, R to rotate, Del to remove.${ED.sel.f.length > 1 ? ' Click the selection again to pick a single item.' : ''}</p><table class="t">${Object.entries(counts).map(([t, n]) => `<tr><td>${esc(FURN[t]?.n || t)}</td><td class="n">${n}</td></tr>`).join('')}</table>
+    $('#zoneInfo').innerHTML = `<h3>Selected furniture</h3><p class="hint" style="margin:0">In ${esc(z.label)}.${ED.sel.f.length > 1 ? ' Click the selection again to pick a single item.' : ''}</p>
+      <div class="props">${[['zpX', 'X', b.x - o.x], ['zpY', 'Y', b.y - o.y], ['zpW', 'Width', b.w], ['zpD', 'Depth', b.h]].map(([id, n, m], i) => `<label>${n} (${uL()})<input id="${id}" type="number" step="${fieldStep()}" value="${r1(toU(m) * 100) / 100}"${i > 1 ? ' readonly title="Set by the product"' : ''}></label>`).join('')}</div><table class="t">${Object.entries(counts).map(([t, n]) => `<tr><td>${esc(FURN[t]?.n || t)}</td><td class="n">${n}</td></tr>`).join('')}</table>
       <button class="btn sm" id="selRemove2" style="margin-top:10px;color:var(--bad)">× ${esc(delLabel())}</button>`;
     $('#selRemove2').onclick = edDelete;
+    const mv = (e, ax) => { if (e.target.value.trim() === '') { renderPlan(); return; } const m = fromU(num(e.target.value)) - (ax ? b.y - o.y : b.x - o.x); pushUndo(); moveSel(...snapAxis(b, ax ? 0 : m, ax ? m : 0, o)); renderPlan(); };
+    $('#zpX').onchange = e => mv(e, 0); $('#zpY').onchange = e => mv(e, 1);
   }
 }
 /* a property that only changes how the detailed drawing shows something; kept with the layout and undoable */
 function drawingField(label, opts, cur, apply, locked) {
-  if (typeof detailPlanSVG !== 'function' || PLAN.floorKind) return;
+  if (typeof detailPlanSVG !== 'function') return;
   const d = document.createElement('div'); d.className = 'props'; d.style.marginTop = '8px';
   d.innerHTML = `<label class="full">${label}<select data-drawing ${locked ? 'disabled' : ''}>${Object.entries(opts).sort((a, b) => (a[0] !== '') - (b[0] !== '')).map(([k, n]) => `<option value="${k}" ${k === String(cur) ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label>`;
   $('#zoneInfo').append(d); d.querySelector('select').onchange = e => { pushUndo(); apply(e.target.value); PLAN.edited = true; renderPlan(); };
@@ -1048,7 +1120,7 @@ function edDuplicate() {
 }
 function syncEditUI() {
   const b = $('#edMode'), on = ED.on;
-  b.textContent = on ? 'Lock layout' : 'Edit layout';
+  btnText(b, on ? 'Lock layout' : 'Edit layout');
   b.title = on ? 'Lock the layout so clicks only pan and show details (E)' : 'Unlock to select, drag, add and remove objects (E)';
   b.classList.toggle('primary', !on);
   $('#editBar').classList.toggle('editing', on); $('#planSvg').classList.toggle('editing', on);
@@ -1064,7 +1136,7 @@ function rotateLayout(dir) {
   toast(`Layout rotated to ${S.layoutRot}°. Exports use this orientation.`);
 }
 $('#edMode').onclick = () => setEdit(!ED.on);
-$('#edRot').onclick = edRotate; $('#edDel').onclick = edDelete; $('#edDup').onclick = edDuplicate; $('#edUndo').onclick = edUndo;
+$('#edRot').onclick = edRotate; $('#edDel').onclick = edDelete; $('#edDup').onclick = edDuplicate; $('#edUndo').onclick = () => edUndo(); $('#edRedo').onclick = edRedo;
 $('#layRotL').onclick = () => rotateLayout(-1); $('#layRotR').onclick = () => rotateLayout(1);
 document.addEventListener('keydown', e => {
   if (/INPUT|SELECT|TEXTAREA/.test(document.activeElement?.tagName || '')) return;
@@ -1075,26 +1147,28 @@ document.addEventListener('keydown', e => {
     else if ((k === 'Delete' || k === 'Backspace') && FS.sel) { e.preventDefault(); fDelete(); }
     else if ((k === 'r' || k === 'R') && FS.sel) fRotate();
     else if (k === 'Escape') { if (tool.mode) setTool(null); FS.sel = null; renderFloor(); }
+    else if ((k === 'g' || k === 'G') && !mod) gridSet({ snap: !S.snap });
     else if (k.startsWith('Arrow') && FS.sel) {
-      e.preventDefault(); const st = e.shiftKey ? 0.5 : 0.1;
-      fPushUndo(); fMoveSel(k === 'ArrowLeft' ? -st : k === 'ArrowRight' ? st : 0, k === 'ArrowUp' ? -st : k === 'ArrowDown' ? st : 0);
+      e.preventDefault(); fPushUndo(); fMoveSel(...snapKey(fSelAt(), k, floorO(), e));
       if (FS.sel.kind === 'col') FS.sel = null; floorChanged();
     }
     return;
   }
-  if (S.step !== 5) return;
+  if (S.step !== 5 || layoutHidden()) return;
   const k = e.key;
-  if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === 'z') { e.preventDefault(); edUndo(); return; }
-  if (k === 'e' || k === 'E') { setEdit(!ED.on); return; }
+  if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) edRedo(); else edUndo(); return; }
+  if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === 'y') { e.preventDefault(); edRedo(); return; }
+  if ((k === 'e' || k === 'E') && !e.ctrlKey && !e.metaKey) { setEdit(!ED.on); return; }
+  if ((k === 'g' || k === 'G') && !e.ctrlKey && !e.metaKey) { gridSet({ snap: !S.snap }); return; }
   if (!ED.on) return;
   if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === 'd') { e.preventDefault(); edDuplicate(); return; }
+  if (e.ctrlKey || e.metaKey) return;                        // Ctrl+R, Ctrl+A and the like belong to the browser
   if (k === 'r' || k === 'R') edRotate();
   else if (k === 'Delete' || k === 'Backspace') { e.preventDefault(); edDelete(); }
   else if (k === 'Escape') { if (ED.tool) setAddTool(false); ED.sel = null; ED.bsel = ED.dsel = null; renderPlan(); }
   else if (k === 'a' || k === 'A') setAddTool(ED.tool !== 'add');
   else if (k.startsWith('Arrow') && ED.sel) {
-    e.preventDefault(); const st = e.shiftKey ? 0.5 : 0.1;
-    pushUndo(); moveSel(k === 'ArrowLeft' ? -st : k === 'ArrowRight' ? st : 0, k === 'ArrowUp' ? -st : k === 'ArrowDown' ? st : 0); renderPlan();
+    e.preventDefault(); pushUndo(); moveSel(...snapKey(selBox(), k, PLAN.bb, e)); renderPlan();
   }
 });
 /* ---------- add / resize areas ---------- */
@@ -1131,12 +1205,12 @@ function setAddTool(on) {
 }
 $('#edAdd').onclick = () => setAddTool(ED.tool !== 'add');
 $('#addType').onchange = () => { if (ED.tool === 'add') setAddTool(true); };
-function resizeRect(r0, h, dx, dy) {
+function resizeRect(r0, h, dx, dy, min = MIN_SIDE) {
   let { x, y, w, h: d } = r0;
-  if (h.includes('w')) { const nx = Math.min(x + dx, x + w - MIN_SIDE); w = x + w - nx; x = nx; }
-  if (h.includes('e')) w = Math.max(MIN_SIDE, w + dx);
-  if (h.includes('n')) { const ny = Math.min(y + dy, y + d - MIN_SIDE); d = y + d - ny; y = ny; }
-  if (h.includes('s')) d = Math.max(MIN_SIDE, d + dy);
+  if (h.includes('w')) { const nx = Math.min(x + dx, x + w - min); w = x + w - nx; x = nx; }
+  if (h.includes('e')) w = Math.max(min, w + dx);
+  if (h.includes('n')) { const ny = Math.min(y + dy, y + d - min); d = y + d - ny; y = ny; }
+  if (h.includes('s')) d = Math.max(min, d + dy);
   return { x, y, w, h: d };
 }
 function previewRect(r, bad) {
@@ -1159,12 +1233,12 @@ function zoneProps(z, zi) {
   const counts = {}; (z.furn || []).forEach(f => counts[f.t] = (counts[f.t] || 0) + 1);
   const typeOpts = ZONES.map(x => `<option value="${x.id}" ${x.id === z.zid ? 'selected' : ''}>${esc(x.short)}</option>`).join('') + `<option value="CUSTOM" ${z.zid === 'CUSTOM' ? 'selected' : ''}>Custom area</option>` + (z.zid === 'SPARE' ? '<option value="SPARE" selected>Flex / Expansion</option>' : '');
   $('#zoneInfo').innerHTML = `<h3>${zd ? `<span class="sw" style="background:${CATS[zd.cat].c};border-color:${CATS[zd.cat].s}"></span>` : ''}${esc(z.label)}</h3>
-    <p class="hint" style="margin:0">Drag the room or its handles, or type exact values. X / Y are measured from the top-left corner of the floor.</p>
+    <p class="hint" style="margin:0">Drag the room or its handles, or type exact values. X / Y are measured from the top-left corner of the floor${S.snap ? ' and go to the nearest grid line' : ''}.</p>
     <div class="props">
       <label class="full">Name<input id="zpL" value="${esc(z.label)}"></label>
       <label class="full">Area type<select id="zpT">${typeOpts}</select></label>
-      <label>X (${uL()})<input id="zpX" type="number" step="0.05" value="${v(r.x - o.x)}"></label>
-      <label>Y (${uL()})<input id="zpY" type="number" step="0.05" value="${v(r.y - o.y)}"></label>
+      <label>X (${uL()})<input id="zpX" type="number" step="${fieldStep()}" value="${v(r.x - o.x)}"></label>
+      <label>Y (${uL()})<input id="zpY" type="number" step="${fieldStep()}" value="${v(r.y - o.y)}"></label>
       <label>Width (${uL()})<input id="zpW" type="number" step="0.05" min="1" value="${v(r.w)}"></label>
       <label>Depth (${uL()})<input id="zpD" type="number" step="0.05" min="1" value="${v(r.h)}"></label>
       <label>Area<div class="ro" id="zpA">${fmtA(r.w * r.h)}</div></label>
@@ -1178,9 +1252,9 @@ function zoneProps(z, zi) {
   $('#zpL').onchange = e => commit(() => z.label = e.target.value.trim() || z.label);
   $('#zpE').onchange = e => commit(() => z.enclosed = e.target.checked);
   $('#zpT').onchange = e => commit(() => { const id = e.target.value, nd = ZONES.find(x => x.id === id); z.zid = id; z.cat = nd ? nd.cat : null; z.enclosed = nd ? nd.kind === 'room' : true; if (nd) z.label = z.label.replace(/^.*?(\s\d+)?$/, nd.short + '$1'); refurnish(z); });
-  const pos = (k, val) => commit(() => {
+  const pos = (k, val) => String(val).trim() === '' ? renderPlan() : commit(() => {
     const m = fromU(num(val));
-    if (k === 'x' || k === 'y') { const d = (k === 'x' ? o.x + m - z.rect.x : o.y + m - z.rect.y); ED.sel = { z: zi, f: null }; moveSel(k === 'x' ? d : 0, k === 'y' ? d : 0); }
+    if (k === 'x' || k === 'y') { const d = (k === 'x' ? o.x + m - z.rect.x : o.y + m - z.rect.y); ED.sel = { z: zi, f: null }; moveSel(...snapAxis(z.rect, k === 'x' ? d : 0, k === 'y' ? d : 0, o)); }
     else { z.rect = { ...z.rect, [k === 'w' ? 'w' : 'h']: Math.max(MIN_SIDE, m) }; refurnish(z); }
   });
   $('#zpX').onchange = e => pos('x', e.target.value); $('#zpY').onchange = e => pos('y', e.target.value);
@@ -1210,7 +1284,7 @@ function doorState(d) {
 /* one entry point for door and entrance edits: apply, re-check, keep and flag what is blocked, refuse what cannot be built */
 function archEdit(op, name) {
   pushUndo(); const r = archApplyPatch(PLAN, S, op, { flag: true });
-  if (!r.ok) { ED.undo.pop(); renderPlan(); toast(r.errors[0]); return false; }
+  if (!r.ok) { edDrop(); renderPlan(); toast(r.errors[0]); return false; }
   if (r.rebuild) { PLAN = r.plan; ED.sel = null; }
   PLAN.sig = planSig();
   const x = r.result || {}, moved = x.moved ? ` ${x.moved} furniture group${x.moved > 1 ? 's' : ''} moved out of the way.` : '', flag = r.flagged && r.flagged.length ? ` Check: ${r.flagged[0]}` : '';
@@ -1272,9 +1346,9 @@ function entProps(d) {
 const objDrag = {
   down(p, e) {
     if (!ED.on) return false;
-    if (ED.tool === 'add') { const q = [edSnap(p[0]), edSnap(p[1])]; ED.drag = { mode: 'add', p0: q, r: { x: q[0], y: q[1], w: 0, h: 0 }, moved: false }; return true; }
+    if (ED.tool === 'add') { const q = snapPt(p, PLAN.bb, e); ED.drag = { mode: 'add', at: p, p0: q, r: { x: q[0], y: q[1], w: 0, h: 0 }, moved: false }; return true; }
     const hd = e.target.dataset && e.target.dataset.h;
-    if (hd && ED.sel && !ED.sel.f) { ED.drag = { mode: 'resize', h: hd, p0: p, r0: { ...PLAN.zones[ED.sel.z].rect }, r: null, moved: false }; return true; }
+    if (hd && ED.sel && !ED.sel.f) { ED.drag = { mode: 'resize', h: hd, p0: p, r0: { ...PLAN.zones[ED.sel.z].rect }, r: null, moved: false }; const s = $('#planSvg'); s.style.setProperty('--rz', e.target.style.cursor); s.classList.add('resizing'); positionDel(); return true; }
     const de = e.target.closest && e.target.closest('.door-hit');
     if (de) { ED.sel = null; ED.bsel = null; ED.dsel = de.dataset.door; ED.drag = null; return true; }
     const be = e.target.closest && e.target.closest('.bel');
@@ -1300,20 +1374,19 @@ const objDrag = {
     renderSelOnly();
     return true;
   },
-  move(p) {
-    const d = ED.drag; if (!d) return;
+  move(p, e) {
+    const d = ED.drag; if (!d || (!d.moved && !dragged($('#planSvg'), p, d.at || d.p0))) return;
     if (d.mode === 'add') {
-      const q = [edSnap(p[0]), edSnap(p[1])];
+      const q = snapPt(p, PLAN.bb, e);
       d.r = { x: Math.min(d.p0[0], q[0]), y: Math.min(d.p0[1], q[1]), w: Math.abs(q[0] - d.p0[0]), h: Math.abs(q[1] - d.p0[1]) };
       if (d.r.w + d.r.h > 0.3) { d.moved = true; previewRect(d.r, selClash(d.r, -1)); }
       return;
     }
     if (d.mode === 'resize') {
-      d.r = resizeRect(d.r0, d.h, edSnap(p[0] - d.p0[0]), edSnap(p[1] - d.p0[1])); d.moved = true;
+      d.r = snapSize(d.r0, d.h, p[0] - d.p0[0], p[1] - d.p0[1], PLAN.bb, MIN_SIDE, e); d.moved = true;
       previewRect(d.r, selClash(d.r, ED.sel.z)); return;
     }
-    d.dx = edSnap(p[0] - d.p0[0]); d.dy = edSnap(p[1] - d.p0[1]);
-    if (!d.moved && Math.abs(d.dx) + Math.abs(d.dy) < 0.1) return;
+    [d.dx, d.dy] = snapBy(selBox(), p[0] - d.p0[0], p[1] - d.p0[1], PLAN.bb, e);   // a group goes to the grid as one box
     if (!d.moved) { d.moved = true; $('#planSvg').classList.add('dragging'); const b = $('#selDel'); if (b) b.hidden = true; }
     const t = `translate(${d.dx} ${d.dy})`;
     d.els.forEach(el => el.setAttribute('transform', t));
@@ -1321,14 +1394,14 @@ const objDrag = {
     const b = selBox(); if (b) {
       const nb = { ...b, x: b.x + d.dx, y: b.y + d.dy }, bad = selClash(nb, ED.sel.f ? null : ED.sel.z), hint = $('#edHint'), o = PLAN.bb;
       hint.textContent = `X ${fmtL(nb.x - o.x)} · Y ${fmtL(nb.y - o.y)} · ${fmtL(nb.w)} × ${fmtL(nb.h)}${bad ? ' · ' + bad : ''}`; hint.classList.toggle('bad', !!bad);
-      if (!ED.sel.f) setProps(nb);
+      setProps(nb);
     }
   },
-  up(p) {
-    const d = ED.drag; ED.drag = null; $('#planSvg').classList.remove('dragging');
+  up(p, e) {
+    const d = ED.drag; ED.drag = null; $('#planSvg').classList.remove('dragging', 'resizing');
     if (d && d.mode === 'add') {
       let r = d.r;
-      if (!d.moved || r.w < MIN_SIDE || r.h < MIN_SIDE) { const s = areaDefault($('#addType').value); r = { x: edSnap(d.p0[0] - s.w / 2), y: edSnap(d.p0[1] - s.h / 2), w: s.w, h: s.h }; }
+      if (!d.moved || r.w < MIN_SIDE || r.h < MIN_SIDE) { const s = areaDefault($('#addType').value); const [x, y] = snapPt([d.at[0] - s.w / 2, d.at[1] - s.h / 2], PLAN.bb, e); r = { x, y, w: s.w, h: s.h }; }
       pushUndo(); const zi = newZone($('#addType').value, r);
       setAddTool(false); ED.sel = { z: zi, f: null }; renderPlan(); return;
     }
@@ -1351,7 +1424,6 @@ $('#planSvg').addEventListener('contextmenu', e => {
   if (ED.tool) setAddTool(false);
   objDrag.down(svgPt($('#planSvg'), e), { target: e.target, shiftKey: false, altKey: e.altKey }); objDrag.up();
 });
-$('#selDel').onclick = edDelete;
 syncEditUI();
 if (window.ResizeObserver) new ResizeObserver(() => positionDel()).observe($('#planSvg'));
 
@@ -1379,7 +1451,7 @@ async function download(name, data, type) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click();
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
 }
-const allFloors = () => S.floors && S.floors.length > 1 ? floorPlans(S, PLAN) : null;   // null = a single floor, exported exactly as before
+const allFloors = () => !layoutHidden() && S.floors && S.floors.length > 1 ? floorPlans(S, PLAN) : null;   // null = a single floor, exported exactly as before
 $('#expPdf').onclick = () => { if (!window.jspdf) { toast('The PDF library could not load. Check your internet connection and reload.'); return; } exportPDF(PLAN, S, allFloors()); };
 $('#expDxf').onclick = e => { const o = e && e.shiftKey ? { layers: 'cad' } : undefined, fl = allFloors(); download(fname('dxf'), fl ? exportDXFFloors(fl, S, o) : exportDXF(PLAN, S, o), 'application/dxf'); };   // Shift+click: clean CAD layer set
 $('#expCsv').onclick = () => { const fl = allFloors(); download(fname('csv'), fl ? exportCSVFloors(fl) : exportCSV(PLAN), 'text/csv'); };
@@ -1391,7 +1463,7 @@ $('#expSvg').onclick = () => {
 };
 
 /* ---------- project save / load ---------- */
-$('#btnSave').onclick = () => { let report = null; try { report = PLAN && typeof archReport === 'function' ? archReport(PLAN) : null; } catch (e) { report = null; } download(fname('json'), JSON.stringify({ app: 'workspace-planner', v: 2, state: S, layouts: 10, plan: PLAN && PLAN.edited ? PLAN : null, ...(report ? { architecture: report } : {}) }), 'application/json'); };
+$('#btnSave').onclick = () => { let report = null; try { report = PLAN && typeof archReport === 'function' ? archReport(PLAN) : null; } catch (e) { report = null; } download(fname('json'), JSON.stringify({ app: 'workspace-planner', v: 2, state: { ...S, generated: !!S.generated && !FLOW.stale }, layouts: 10, plan: PLAN && PLAN.edited ? PLAN : flowHeld() || null, ...(report ? { architecture: report } : {}) }), 'application/json'); };
 $('#btnLoad').onclick = () => $('#fileLoad').click();
 $('#fileLoad').onchange = e => {
   const file = e.target.files[0]; if (!file) return;
@@ -1409,26 +1481,29 @@ $('#fileLoad').onchange = e => {
       }
       // saved before layouts could place the stairs, lifts and washrooms: only the ready-made core is free to move, a real one stays put
       if (!S.floor.coreMode) { const same = d.plan && d.plan.sig === planSig(); S.floor.coreMode = isTypicalCore(S.floor.cores) ? 'vary' : 'fixed'; if (same) d.plan.sig = planSig(); }
+      if (coresInside()) S.floor.plate = null;               // stored together with this outline
       init(); ED.sel = null; ED.bsel = ED.dsel = null; ED.undo = [];
       PLAN = d.plan && d.plan.zones ? d.plan : null;   // keeps manual layout edits when the inputs still match
-      go(PLAN ? 5 : 1);
+      flowReset(!!PLAN || ('generated' in d.state ? !!d.state.generated : !!d.architecture)); if (!S.generated) S.done = Array.isArray(d.state.done) ? d.state.done : [];
+      go(S.generated ? 5 : 1);
     }
     catch { toast('That file is not a Workspace Planner project (.json saved from this app).'); }
   });
 };
 $('#projName').oninput = e => S.project.name = e.target.value;
-$$('#unitSeg button').forEach(b => b.onclick = () => { S.unit = b.dataset.u; $$('#unitSeg button').forEach(x => x.classList.toggle('on', x === b)); go(S.step); });
+$$('#unitSeg button').forEach(b => b.onclick = () => { S.unit = b.dataset.u; gridSync(); $$('#unitSeg button').forEach(x => x.classList.toggle('on', x === b)); go(S.step); });
 
 /* ---------- floors of the building (floors.js): switch, add, remove, reorder, duplicate ---------- */
 const FLOOR = { undo: [], ed: {}, timer: 0, key: null };
 function floorSnap() { return { json: JSON.stringify({ floors: S.floors, floorId: S.floorId, floor: { ...S.floor, trace: { ...S.floor.trace, img: null } }, zones: S.zones, profile: S.profile, arch: S.arch, layoutRot: S.layoutRot, plan: PLAN && PLAN.edited ? PLAN : null }), img: S.floor.trace.img }; }
 function floorBack(s) {
   const { plan, ...d } = JSON.parse(s.json); d.floor.trace.img = s.img;
-  ['floors', 'floorId', 'arch', 'layoutRot'].forEach(k => { if (!(k in d)) delete S[k]; }); Object.assign(S, d); PLAN = plan;
+  ['floors', 'floorId', 'arch', 'layoutRot'].forEach(k => { if (!(k in d)) delete S[k]; }); Object.assign(S, d); PLAN = plan; plateSync();
 }
 function floorShow() { ED.sel = null; ED.bsel = ED.dsel = null; FS.sel = null; FS.undo = []; view.plan = null; go(S.step); }
 /* Run floor ops in order; all of them or none. Throws with the reason. */
 function floorRun(ops) {
+  layoutDue();                                               // notes changed inputs before the open layout is put away
   const snap = floorSnap(), from = activeFloor(S).id, sig = planSig(), undo = ED.undo; let live = PLAN && PLAN.sig === sig ? PLAN : null, moved = false; const done = [];
   for (const op of ops) {
     let r; try { r = floorApply(S, op, live); } catch (e) { r = { ok: false, errors: [e.message] }; }
@@ -1445,45 +1520,50 @@ function floorUndo() { const s = FLOOR.undo.pop(); if (!s) { toast('Nothing to u
 const floorTry = (...ops) => { try { floorRun(ops); } catch (e) { toast(e.message); } };
 /* setback, parapet, pergola and MEP zone of the open floor; kept in S.arch, so they are saved and signed with its layout */
 function floorSet(part, patch) {
+  const due = layoutDue();
   S.arch = { ...(S.arch || {}), [part]: { ...((S.arch || {})[part] || {}), ...patch } };
   if (PLAN && PLAN.edited) { floorTag(PLAN, { arch: S.arch, floorKind: activeFloor(S).kind }); PLAN.sig = planSig(); if ('pergola' in patch || 'mep' in patch) toast('Use Regenerate to add or take away a zone on the layout you edited.'); }
-  else PLAN = null;
+  else if (S.step === 5 && !due) PLAN = null; else invalidate();
   view.plan = null; go(S.step);
 }
 function renderFloors() {
   const l = floorList(S), a = activeFloor(S), i = l.indexOf(a), x = S.arch || {}, terrace = a.kind === 'terrace';
-  $('#floorTabs').innerHTML = l.map(f => `<button class="btn sm${f === a ? ' on' : ''}" data-floor="${esc(f.id)}" aria-pressed="${f === a}" title="${esc(FLOOR_KINDS[f.kind])}">${esc(f.name)}</button>`).join('');
+  const tabs = $('#floorTabs'), had = tabs.contains(document.activeElement);
+  tabs.innerHTML = l.map(f => `<button class="btn sm${f === a ? ' on' : ''}" data-floor="${esc(f.id)}" aria-pressed="${f === a}" title="${esc(FLOOR_KINDS[f.kind])}">${esc(f.name)}</button>`).join(''); if (had) tabs.querySelector('.on').focus();
   $('#floorName').value = a.name; $('#floorDel').disabled = l.length < 2; $('#floorDown').disabled = i <= 0; $('#floorUp').disabled = i >= l.length - 1; $('#floorUndo').disabled = !FLOOR.undo.length;
   const s = x.site || {}, t = x.terrace || {}, nf = (id, label, v) => `<label>${label} (${uL()})<input type="number" step="0.1" min="0" id="${id}" value="${r1(toU(v))}"></label>`;
   $('#floorOpts').innerHTML = a.kind === 'ground' ? nf('flSetback', 'Setback', flNum(s.setback, 3, 0, 30)) + nf('flGate', 'Gate width', flNum(s.gate, 4, 1, 12))
     : terrace ? `<label>Edge<select id="flRail"><option value="parapet">Parapet</option><option value="railing"${t.rail === 'railing' ? ' selected' : ''}>Railing</option></select></label>` + nf('flRailH', 'Height', flNum(t.railH, 1.1, 0.3, 3)) + `<label><input type="checkbox" id="flPergola"${t.pergola !== false ? ' checked' : ''}> Shaded pergola</label><label><input type="checkbox" id="flMep"${t.mep !== false ? ' checked' : ''}> MEP zone</label><span class="hint" style="margin:0">Steps 2 to 4 do not affect a terrace.</span>` : '';
-  const oc = $('#optCard'); if (oc) oc.style.display = terrace ? 'none' : '';
+  const oc = $('#optCard'); if (oc) oc.style.display = terrace ? 'none' : ''; $('#optNone').hidden = !terrace;
   if (l.length < 2) $('#floorCheck').innerHTML = '';
 }
 /* Stairs and lifts line up, every floor can be reached: worked out just after the layout is drawn, so the page stays quick */
 function floorCheckSoon() { clearTimeout(FLOOR.timer); if (floorList(S).length > 1) FLOOR.timer = setTimeout(floorCheckNow, 120); }
 function floorCheckNow() {
-  if (S.step !== 5 || !PLAN || floorList(S).length < 2) return;
-  let r; try { r = floorStackReport(floorPlans(S, PLAN)); } catch (e) { $('#floorCheck').textContent = 'The floors could not be checked: ' + e.message; return; }
-  const li = (l, c) => l.slice(0, 6).map(e => `<div class="${c}">${esc(e.msg)}</div>`).join('') + (l.length > 6 ? `<div>and ${l.length - 6} more</div>` : '');
-  $('#floorCheck').innerHTML = (r.ok ? `<span class="pill ok">Floors connected</span> Stairs and lifts line up on all ${r.floors.length} floors, and every area can be reached from the ground entrance.` : `<span class="pill bad">${r.errors.length} issue${r.errors.length > 1 ? 's' : ''} between floors</span>` + li(r.errors, 'bad'))
-    + (r.warnings.length ? `<details><summary>${r.warnings.length} note${r.warnings.length > 1 ? 's' : ''}</summary>${li(r.warnings, '')}</details>` : '');
+  if (S.step !== 5 || !PLAN || layoutHidden() || floorList(S).length < 2) return;
+  const box = $('#floorCheck'), show = (c, t, body) => { const h = c + t + body; if (box._h === h && box.querySelector('details')) return; box._h = h; const open = !!box.querySelector('details[open]'); box.innerHTML = `<details${open ? ' open' : ''}><summary class="pill ${c}">${t}</summary><div class="pop">${body}</div></details>`; };
+  let r; try { r = floorStackReport(floorPlans(S, PLAN)); } catch (e) { show('bad', 'Floors not checked', 'The floors could not be checked: ' + esc(e.message)); return; }
+  const li = (l, c) => l.slice(0, 6).map(e => `<div class="${c}">${esc(e.msg)}</div>`).join('') + (l.length > 6 ? `<div>and ${l.length - 6} more</div>` : ''), n = r.errors.length, w = r.warnings.length;
+  show(r.ok ? 'ok' : 'bad', r.ok ? 'Floors connected' : `${n} floor issue${n > 1 ? 's' : ''}`, (r.ok ? `<div>Stairs and lifts line up on all ${r.floors.length} floors, and every area can be reached from the ground entrance.</div>` : li(r.errors, 'bad')) + (w ? `<b>${w} note${w > 1 ? 's' : ''}</b>${li(r.warnings, '')}` : ''));
 }
 $('#floorTabs').addEventListener('click', e => { const b = e.target.closest('[data-floor]'); if (b) floorTry({ op: 'select_floor', id: b.dataset.floor }); });
 $('#floorAdd').onclick = () => floorTry({ op: 'add_floor', kind: $('#floorKind').value });
 $('#floorDup').onclick = () => floorTry({ op: 'duplicate_floor' });
 $('#floorUp').onclick = () => floorTry({ op: 'move_floor', direction: 'up' }); $('#floorDown').onclick = () => floorTry({ op: 'move_floor', direction: 'down' });
-$('#floorDel').onclick = () => { const n = activeFloor(S).name; try { floorRun([{ op: 'remove_floor' }]); toast(`${n} removed. Undo in the floor bar brings it back.`); } catch (e) { toast(e.message); } };
+$('#floorDel').onclick = () => { const n = activeFloor(S).name; try { floorRun([{ op: 'remove_floor' }]); toast(`${n} removed. Undo in Manage floors brings it back.`); } catch (e) { toast(e.message); } };
 $('#floorUndo').onclick = floorUndo; $('#floorName').onchange = e => floorTry({ op: 'rename_floor', name: e.target.value });
 $('#floorOpts').addEventListener('change', e => { const t = e.target, v = fromU(num(t.value)); ({ flSetback: () => floorSet('site', { setback: v }), flGate: () => floorSet('site', { gate: v }), flRail: () => floorSet('terrace', { rail: t.value }), flRailH: () => floorSet('terrace', { railH: v }), flPergola: () => floorSet('terrace', { pergola: t.checked }), flMep: () => floorSet('terrace', { mep: t.checked }) }[t.id] || (() => {}))(); });
 
-function invalidate() { PLAN = null; }
+function invalidate() {                                       // the inputs changed: Step 5 asks before building again; hand edits are put aside, not lost
+  if (S.generated) { FLOW.stale = true; const id = activeFloor(S).id; if (PLAN && PLAN.edited && !FLOW.held[id]) FLOW.held[id] = PLAN; }
+  PLAN = null;
+}
 function init() {
   $('#projName').value = S.project.name;
   $$('#unitSeg button').forEach(x => x.classList.toggle('on', x.dataset.u === S.unit));
-  view.floor = view.plan = null;
+  view.floor = view.plan = null; gridSync(); plateSync();
 }
-floorsInit(S); init(); go(1);
+floorsInit(S); init(); flowInit(); shellInit(); go(1);
 
 
 /* ---------- Step 5 → Layout options: 10 layouts from the same inputs (additive) ---------- */
@@ -1491,7 +1571,7 @@ const OPT = { key: null, plans: {}, sum: {}, ents: {}, busy: false, arm: null };
 const optEnt = v => JSON.stringify((S.arch && S.arch.entrances && S.arch.entrances[v]) || null);   // changing one layout's entrance rebuilds only its own tile
 function optKey() {   // everything that shapes a layout except the chosen variant
   const a = { ...(S.arch || {}) }; delete a.variant; delete a.sprinklered; delete a.entrances;
-  const k = [{ ...S.floor, trace: { ...S.floor.trace, img: null } }, S.profile, S.zones, a, S.layoutRot || 0, S.matrix ? S.matrix.rev : 0];
+  const k = [{ ...S.floor, trace: { ...S.floor.trace, img: null }, plate: undefined }, S.profile, S.zones, a, S.layoutRot || 0, S.matrix ? S.matrix.rev : 0];
   if (S.floors) k.push(activeFloor(S).id, activeFloor(S).kind, activeFloor(S).id === floorAnchor(S).id ? 0 : floorCores(S));
   return JSON.stringify(k);
 }
@@ -1523,6 +1603,7 @@ function optThumb(p) {
   return h + '</svg>';
 }
 function renderOptions(tilesOnly) {
+  if (layoutHidden()) return;
   const grid = $('#optGrid'); if (!grid || typeof LAYOUT_VARIANTS === 'undefined' || typeof OPTION_VARIANTS === 'undefined') return;
   if (activeFloor(S).kind === 'terrace') return;             // a terrace has no layout options
   const key = optKey(), cur = optCurrent();
@@ -1559,7 +1640,7 @@ function renderOptions(tilesOnly) {
   }
 }
 function optUse(v) {
-  if (!LAYOUT_VARIANTS[v] || v === optCurrent()) return;
+  if (layoutHidden() || !LAYOUT_VARIANTS[v] || v === optCurrent()) return;
   if (PLAN && PLAN.edited && OPT.arm !== v) { OPT.arm = v; renderOptions(); setTimeout(() => { if (OPT.arm === v) { OPT.arm = null; if (S.step === 5) renderOptions(); } }, 3500); return; }
   OPT.arm = null;
   S.arch = { ...(S.arch || {}), variant: v }; delete S.arch.enabled;
@@ -1568,7 +1649,7 @@ function optUse(v) {
 }
 /* preset / sprinkler change: re-check the plan; re-pack only when nothing was edited by hand */
 function optSetArch(patch, repack) {
-  S.arch = { ...(S.arch || {}), ...patch };
+  const due = layoutHidden(); S.arch = { ...(S.arch || {}), ...patch }; if (due) { invalidate(); return; }
   if (PLAN && PLAN.edited) { PLAN.sig = planSig(); if (repack) toast('Checks updated. Use Regenerate to re-pack corridors for the new preset.'); }
   else if (repack) { PLAN = buildPlan(S); PLAN.sig = planSig(); ED.sel = null; ED.bsel = ED.dsel = null; ED.undo = []; }
   else if (PLAN) PLAN.sig = planSig();

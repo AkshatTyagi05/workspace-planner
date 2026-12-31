@@ -30,19 +30,20 @@ function dtTable(x, y, title, rows, k, widths) {
 /* meta: {paper: 'A1' | 'A3', annot, floor: name of the floor}. No title block: the app owns project details. */
 function dtBuild(plan, sheet, meta) {
   sheet = DT_SHEETS[sheet] ? sheet : 'furniture'; meta = meta || {}; if (meta.annot) plan = { ...plan, annot: meta.annot };
-  const [PW, PH] = DT_PAPER[meta.paper] || DT_PAPER.A1, M = 10, TB = PW * 0.2, b = plan.bb;
+  const [PW, PH] = DT_PAPER[meta.paper] || DT_PAPER.A1, M = 10, TB = PW * 0.2, b = plan.floorKind && typeof floorBox === 'function' ? floorBox(plan) : plan.bb;
   const scale = [50, 75, 100, 125, 150, 200, 250, 300, 400, 500, 750, 1000].find(s => (b.w * 1000) / s <= PW - TB - 2 * M - 40 && (b.h * 1000) / s <= PH - 2 * M - 40) || 1000;
   const k = scale / 1000, W = PW * k, H = PH * k;                       // k: metres per paper mm
   const x0 = b.x + b.w / 2 - (PW - TB) * k / 2, y0 = b.y + b.h / 2 - H / 2;
   let body = [...dtCores(plan), ...dtWalls(plan), ...dtColumns(plan), ...dtDoors(plan)], table = null;
   if (sheet === 'furniture') { body = [...dtFurniture(plan), ...(typeof dtFittings === 'function' ? dtFittings(plan).flatMap(f => f.prims) : []), ...body, ...dtAccessPoints(plan).flatMap(p => p.prims), ...dtTags(plan, k)]; table = ['HEADCOUNT', dtSchedule(plan), [8, 52, 12]]; }
-  let notes = null;
+  let notes = sheet === 'furniture' ? dtToiletNotes(plan) : null;
   if (sheet === 'dimension') { const d = dtDimensionSheet(plan, k); body = [...body, ...d.prims]; notes = d.notes; table = ['WALL TYPES (PROVISIONAL, MM)', dtWallRows(plan), [8, 52, 12]]; }
   let legend = null, extra = null;
   if (sheet === 'doors') { const d = dtDoorMarks(plan, k); body = [...body, ...dtAccessPoints(plan).filter(p => p.kind === 'acd').flatMap(p => p.prims), ...d.marks]; legend = ['DOOR SCHEDULE', d.rows.map(([code, text, qty]) => ({ code, text, qty, draw: (x, y, w, h) => dtDoorSymbol(x + w / 2, y, h, /^DOUBLE/.test(text), /SLIDING/.test(text), /FIRE/.test(text)) }))]; notes = ['Door sizes are clear openings in the plan, in millimetres.', 'Fire ratings marked (PROV.) are provisional and need the approved fire strategy.', 'ACD: access control. Emergency exits carry none.']; }
   if (sheet === 'flooring') { const d = dtFlooring(plan, k); body = [...d.prims, ...body, ...dtAnnotations(plan, k)]; legend = ['FLOOR FINISHES (PROVISIONAL)', d.legend]; notes = [...DT_FINISH_NOTES.flooring, ...(plan.annot && Array.isArray(plan.annot.levels) && plan.annot.levels.length ? [] : ['Floor levels: not supplied, so none are shown.'])]; }
   if (sheet === 'ceiling') { const d = dtCeiling(plan, k); body = [...body, ...d.prims]; legend = ['CEILING LEGEND (PROVISIONAL)', d.legend]; notes = DT_FINISH_NOTES.ceiling(d); extra = d.legend.some(q => q.code === DT_STD.ceiling.items.cove[1]); }
   if (sheet === 'wallfinish') { const d = dtWallFinish(plan, k); body = [...body, ...d.prims]; legend = ['WALL FINISHES (PROVISIONAL)', d.legend]; notes = DT_FINISH_NOTES.wallfinish; }
+  if (plan.floorKind && typeof dtSite === 'function') { const q = dtSite(plan, k, sheet !== 'furniture'); body = [...q.under, ...q.over, ...body]; }   // site, parapet and pergola on every sheet, ground patterns on the furniture layout
   const fx = x0 + M * k, fy = y0 + M * k, tx = x0 + W - (M + TB * 0.9) * k, tw = TB * 0.9 * k;
   const frame = [dtRect(fx, fy, W - 2 * M * k, H - 2 * M * k, 'A-SHEET', { pen: 'thick' }), dtRect(tx, fy, tw, H - 2 * M * k, 'A-SHEET')];
   if (table && table[1].length) {
@@ -52,7 +53,7 @@ function dtBuild(plan, sheet, meta) {
   }
   if (legend && legend[1].length) { const f = PW < 500 ? 0.62 : 1, y = fy + 9 * k; frame.push(...dtLegend(tx + 3 * k, y, legend[0], legend[1], k * f, tw - 6 * k)); if (extra) frame.push(...dtCoveSection(tx + 3 * k, y + legend[1].length * DT_STD.text.table * 3.2 * k * f + 10 * k * f, tw - 6 * k, k * f)); }
   const title = `${DT_SHEETS[sheet]}${meta.floor ? ' - ' + String(meta.floor).toUpperCase() : ''}`; frame.push(dtText(fx + 5 * k, fy + H - 2 * M * k - 7.5 * k, title, DT_STD.text.title * k, { anchor: 'start', bold: true, halo: true }), dtText(fx + 5 * k, fy + H - 2 * M * k - 3 * k, `SCALE 1:${scale} AT ${DT_PAPER[meta.paper] ? meta.paper : 'A1'}`, DT_STD.text.table * k, { anchor: 'start', halo: true }));   // drawing title and scale; project details stay with the app
-  if (notes) {                                           // general notes at the foot of the side column
+  if (notes && notes.length) {                                           // general notes at the foot of the side column
     const h = DT_STD.text.table * k, per = Math.max(12, Math.floor((tw - 6 * k) / (h * 0.86))), lines = notes.flatMap((n, i) => { const o = []; let s = `${i + 1}. `; n.split(' ').forEach(w => { if ((s + w).length > per) { o.push(s.trimEnd()); s = '   '; } s += w + ' '; }); return [...o, s.trimEnd()]; });
     let y = fy + H - 2 * M * k - (lines.length + 1.5) * h * 1.7; frame.push(dtText(tx + 3 * k, y, 'NOTES', h * 1.3, { anchor: 'start', bold: true })); lines.forEach(s => { y += h * 1.7; frame.push(dtText(tx + 3 * k + (s.startsWith('   ') ? h * 1.4 : 0), y, s.trim(), h, { anchor: 'start' })); });
   }

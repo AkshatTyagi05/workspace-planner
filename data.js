@@ -172,6 +172,8 @@ const FURN = {
   servery:   { n:'Servery Counter with Equipment', g:'F-EQUIP' },
   fridge:    { n:'Refrigerator', g:'F-EQUIP' },
   vending:   { n:'Vending Machine', g:'F-EQUIP' },
+  bbench:    { n:'Cafe Booth Bench 2-Seater', g:'F-SOFT' },
+  booth:     { n:'Cafe Booth with Table 4-Seater', g:'F-SOFT' },
   csofa:     { n:'Curved Lounge Sofa', g:'F-SOFT' },
   wc:        { n:'WC Suite', g:'F-EQUIP' },
   basin:     { n:'Wash Basin', g:'F-EQUIP' }

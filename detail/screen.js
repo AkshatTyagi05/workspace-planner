@@ -18,11 +18,15 @@ function dtSVGAll(list) {                                 // neighbouring unfill
   });
   flush(); return h;
 }
+function dtSiteSVG(list) {                                // detail of an area moves with it while it is dragged
+  const by = new Map(); list.forEach(p => { const z = p.zi ?? -1; (by.get(z) || by.set(z, []).get(z)).push(p); });
+  return [...by].map(([z, l]) => `<g class="dt-site"${z >= 0 ? ` data-z="${z}"` : ''} style="pointer-events:none">${dtSVGAll(l)}</g>`).join('');
+}
 const dtHit = f => f.sh === 'c' ? `<circle cx="${f.cx}" cy="${f.cy}" r="${f.r}" fill="transparent"/>` : `<rect x="${f.x}" y="${f.y}" width="${f.w}" height="${f.h}" fill="transparent"/>`;
 function detailPlanSVG(plan, opt) {
   opt = opt || {};
-  const b = plan.bb, k = Math.max(0.055, Math.max(b.w, b.h) / 550), quiet = 'style="pointer-events:none"', zi = new Map(plan.zones.map((z, i) => [z.uid, i])), late = [];
-  let h = `<style>.dt-ghost:not([transform]){visibility:hidden}</style><polygon points="${plan.pts.map(p => p.join(',')).join(' ')}" fill="#fff"/>`;
+  const b = plan.bb, k = Math.max(0.055, Math.max(b.w, b.h) / 550), quiet = 'style="pointer-events:none"', zi = new Map(plan.zones.map((z, i) => [z.uid, i])), late = [], site = plan.floorKind && typeof dtSite === 'function' ? dtSite(plan, k) : { under: [], over: [] };
+  let h = `<style>.dt-ghost:not([transform]){visibility:hidden}</style><polygon points="${plan.pts.map(p => p.join(',')).join(' ')}" fill="#fff"/>` + dtSiteSVG(site.under) + (opt.grid || '');   // the grid is passed by the Layout tab only
   plan.zones.forEach((z, i) => {                          // open areas show their extent as a fine dashed line; walls bound the enclosed ones
     const r = z.rect, line = z.enclosed ? 'stroke="none"' : 'stroke="#9a9a9a" stroke-width="0.6" stroke-dasharray="6 4" vector-effect="non-scaling-stroke"';
     h += `<rect data-i="${i}" data-z="${i}" class="zone" x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" fill="transparent" ${line} style="cursor:pointer"/>`;
@@ -42,6 +46,7 @@ function detailPlanSVG(plan, opt) {
   if (plan.arch && typeof archSVG === 'function') h += archSVG({ ...plan, arch: { ...plan.arch, doors: [], diag: null } }, { ...opt, windows: false, hit: false });
   h += `<g ${quiet}>${dtSVGAll(dtWalls(plan))}</g>`;
   plan.zones.forEach((z, i) => { if (z.enclosed) h += `<rect class="dt-ghost" data-z="${i}" x="${z.rect.x}" y="${z.rect.y}" width="${z.rect.w}" height="${z.rect.h}" fill="none" stroke="#000" stroke-width="1.6" vector-effect="non-scaling-stroke" ${quiet}/>`; });   // shows the walls moving during a drag
+  h += dtSiteSVG(site.over);
   if (plan.arch) {
     const fs = Math.max(b.w, b.h) / 175;
     (plan.arch.doors || []).forEach(d => {
@@ -60,6 +65,7 @@ function detailPlanSVG(plan, opt) {
     h += `<g ${quiet}>${dtSVGAll(tags.filter(p => p.zi == null))}</g>`;
   }
   if (plan.arch && typeof archSVG === 'function') h += archSVG({ ...plan, arch: { diag: plan.arch.diag } }, { ...opt, windows: false, hit: false, only: 'doors' });   // error markers stay on top of everything
+  if (plan.floorKind === 'terrace') return h;                 // no entrance to mark
   const er = Math.max(b.w, b.h) / 90, e = typeof archEntranceMark === 'function' ? archEntranceMark(plan, er) : plan.ent;
   if (e) h += `<g ${quiet}><circle cx="${e[0]}" cy="${e[1]}" r="${er}" fill="#1F5FBF"/><text x="${e[0]}" y="${e[1]}" font-size="${er * 1.1}" fill="#fff" text-anchor="middle" dominant-baseline="central" font-weight="bold">E</text></g>`;
   return h;

@@ -132,7 +132,7 @@ function applyEntranceOverrides(e) {
   if (keep) pushUndo();
   setEntrances({ ...((S.arch && S.arch.entrances) || {}), ...e });
   if (!keep) { invalidate(); return; }
-  if (e[v]) { try { archEntranceInPlace(PLAN, S); } catch (err) { edUndo(); throw err; } }
+  if (e[v]) { try { archEntranceInPlace(PLAN, S); } catch (err) { edUndo(true); throw err; } }
   PLAN.sig = planSig();
 }
 
@@ -497,7 +497,7 @@ function impApply() {
     if (useEx) S.floor.cores = (R.exclusions || []).map(e => { const a = M([e.x, e.y]); return { type: e.type, x: rnd(a[0]), y: rnd(a[1]), w: Math.max(0.3, rnd(e.w * iw * k)), h: Math.max(0.3, rnd(e.h * ih * k)) }; });
     if (useCol) applyColumns((R.columns || []).map(c => { const a = M(c); return [rnd(a[0]), rnd(a[1])]; }));
   }
-  FS.sel = null; tool.mode = null; tool.pts = []; invalidate(); view.floor = null; impClose(); go(1);
+  FS.sel = null; tool.mode = null; tool.pts = []; invalidate(); plateChanged(useEx || IMP.kind !== 'dxf'); view.floor = null; impClose(); go(1);
   const st = areaStats(S);
   toast(`Imported: ${fmtA(st.gross)} floor, ${S.floor.cores.length} exclusions, ${st.colQty} columns. Check it against the drawing; Undo reverses the import.`);
 }
@@ -505,7 +505,7 @@ function impUnderlayOnly() {
   const t = S.floor.trace; fPushUndo(true);
   t.img = IMP.img.url; t.imgW = 50; t.imgH = 50 * IMP.img.h / IMP.img.w; t.op = 0.5;
   S.floor.method = 'trace'; S.floor.pts = []; S.floor.cores = []; impNewOutline(null);
-  FS.sel = null; invalidate(); view.floor = null; impClose(); go(1);
+  FS.sel = null; invalidate(); plateChanged(true); view.floor = null; impClose(); go(1);
   setTool('calib'); setStatus('Drawing loaded as an underlay. Calibrate: click two points of a known length.');
 }
 

@@ -6,13 +6,13 @@ const dtuGroup = (title, key, fill) => {                 // fields added by `fil
 };
 const dtuNames = (set, f) => Object.fromEntries([['', 'Default'], ...Object.entries(set).map(([k, v]) => [k, f(v)])]);
 function detailRoomFields(z) {                           // called by app.js after the properties of a room
-  if (typeof detailPlanSVG !== 'function' || PLAN.floorKind || z.zid === 'SPARE') return;
-  const put = (k, v) => { if (v === '') delete z[k]; else z[k] = v; };
+  if (typeof detailPlanSVG !== 'function' || z.zid === 'SPARE') return;
+  const put = (k, v) => { if (v === '') delete z[k]; else z[k] = v; }, roof = PLAN.floorKind === 'terrace';   // open to the sky: no ceiling, lights or wall finish
   dtuGroup('Finishes, ceiling and equipment', 'fin', () => {
     drawingField('Floor finish', dtuNames(DT_STD.floors, v => v.n), z.floorFinish || '', v => put('floorFinish', v));
-    if (z.enclosed) drawingField('Wall finish', dtuNames(DT_STD.wallFinishes, v => v.n), z.wallFinish || '', v => put('wallFinish', v));
-    drawingField('Light fitting', dtuNames(Object.fromEntries(Object.keys(DT_STD.lights).map(k => [k, DT_STD.ceiling.items[k][0]])), v => v), z.light || '', v => put('light', v));
-    drawingField('Ceiling height', { '': 'Default', ...Object.fromEntries([2300, 2400, 2500, 2600, 2700, 2800, 2900, 3000, 3200, 3500].map(v => [v, v + ' mm'])) }, z.ceilMm ?? '', v => put('ceilMm', v === '' ? '' : +v));
+    if (z.enclosed && !roof) drawingField('Wall finish', dtuNames(DT_STD.wallFinishes, v => v.n), z.wallFinish || '', v => put('wallFinish', v));
+    if (!roof) drawingField('Light fitting', dtuNames(Object.fromEntries(Object.keys(DT_STD.lights).map(k => [k, DT_STD.ceiling.items[k][0]])), v => v), z.light || '', v => put('light', v));
+    if (!roof) drawingField('Ceiling height', { '': 'Default', ...Object.fromEntries([2300, 2400, 2500, 2600, 2700, 2800, 2900, 3000, 3200, 3500].map(v => [v, v + ' mm'])) }, z.ceilMm ?? '', v => put('ceilMm', v === '' ? '' : +v));
     if (z.enclosed) drawingField('Rounded corners', { '': 'None', 300: '300 mm radius', 600: '600 mm radius', 900: '900 mm radius', 1200: '1200 mm radius' }, z.round ?? '', v => put('round', v === '' ? '' : +v));
     drawingField('Add equipment', { '': 'Choose an item', ...Object.fromEntries(Object.entries(DT_STD.addable).map(([k, v]) => [k, v[0]])) }, '', v => { if (v) dtuAdd(z, v); });
   });
@@ -21,7 +21,7 @@ function dtuAdd(z, t) {                                  // a real furniture ite
   const [name, w0, h0] = DT_STD.addable[t], r = z.rect, pad = z.enclosed ? 0.15 : 0.05, doors = ((PLAN.arch && PLAN.arch.doors) || []).filter(d => !d.missing);
   const busy = [...(z.furn || []).map(dtBox), ...(PLAN.cols || []).map(dtColBox), ...PLAN.cores, ...doors.flatMap(d => d.clear || [])], spots = [];
   [[w0, h0], ...(w0 === h0 ? [] : [[h0, w0]])].forEach(([w, h], q) => { for (let x = r.x + pad; x + w <= r.x + r.w - pad + 1e-6; x += 0.1) for (let y = r.y + pad; y + h <= r.y + r.h - pad + 1e-6; y += 0.1) { const b = { x: edSnap(x), y: edSnap(y), w, h }; if (busy.some(e => dtOverlap(e, b, 0.05)) || !dtInsideAll(PLAN, b)) continue; spots.push([Math.min(x - r.x, r.x + r.w - x - w) + Math.min(y - r.y, r.y + r.h - y - h) + q * 0.05, b, q]); } });
-  if (!spots.length) { ED.undo.pop(); toast(`No clear space for: ${name.toLowerCase()}.`); return; }
+  if (!spots.length) { edDrop(); toast(`No clear space for: ${name.toLowerCase()}.`); return; }
   const [, b, q] = spots.sort((a, c) => a[0] - c[0])[0]; z.furn = [...(z.furn || []), { sh: 'r', t, ...b, ...(t === 'csofa' ? { q: q ? 1 : 0 } : {}) }]; z.edited = true; toast(`${name} added. Click it to move or remove it.`);
 }
 function detailDoorFields(d) {                           // access control; emergency exits stay free
@@ -30,13 +30,15 @@ function detailDoorFields(d) {                           // access control; emer
 }
 /* ---- sheets ---- */
 const dtuMeta = (f, annot) => ({ paper: DTU.paper, annot, floor: f && f.name });
-function dtuFloors() {                                   // office floors with their own levels and notes
-  if (!S.floors || S.floors.length < 2) return PLAN && !PLAN.floorKind ? [{ name: '', plan: PLAN, annot: S.floor.annot }] : [];
-  return floorPlans(S, PLAN).filter(f => f.plan && !f.plan.floorKind).map(f => ({ ...f, annot: f.id === activeFloor(S).id ? S.floor.annot : (S.floors.find(q => q.id === f.id) || {}).annot }));
+const dtuSheets = plan => Object.keys(Detail.sheets).filter(s => plan.floorKind !== 'terrace' || !['ceiling', 'wallfinish'].includes(s));   // a roof has neither
+function dtuFloors() {                                   // every floor with their own levels and notes
+  if (layoutHidden()) return [];
+  if (!S.floors || S.floors.length < 2) return PLAN ? [{ name: '', plan: PLAN, annot: S.floor.annot }] : [];
+  return floorPlans(S, PLAN).filter(f => f.plan).map(f => ({ ...f, annot: f.id === activeFloor(S).id ? S.floor.annot : (S.floors.find(q => q.id === f.id) || {}).annot }));
 }
 function dtuPreview() {
-  const box = $('#shPreview'); if (!box || !DTU.open) return; const ready = PLAN && !PLAN.floorKind; $$('#sheetCard .btn').forEach(b => { b.disabled = !ready && b.id !== 'shAll'; });
-  if (!ready) { box.innerHTML = '<p class="hint">Sheets are drawn for office floors.</p>'; return; }
+  const box = $('#shPreview'); if (!box || !DTU.open) return; const ready = PLAN && dtuSheets(PLAN).includes(DTU.sheet); $$('#sheetCard .btn').forEach(b => { b.disabled = !ready && b.id !== 'shAll'; });
+  if (!ready) { box.innerHTML = '<p class="hint">A roof terrace has no ceiling or wall finish sheet. Choose another sheet.</p>'; return; }
   try { box.innerHTML = Detail.svg(PLAN, DTU.sheet, dtuMeta(null, S.floor.annot)).replace(/ width="\d+mm" height="\d+mm"/, ' style="width:100%;height:auto;display:block;border:1px solid var(--line)"'); } catch (e) { console.warn('Sheet preview failed:', e); box.innerHTML = '<p class="hint">This sheet could not be drawn.</p>'; }
 }
 function dtuSave(kind) {
@@ -45,8 +47,8 @@ function dtuSave(kind) {
     if (kind === 'svg') return download(name('svg'), Detail.svg(PLAN, DTU.sheet, meta), 'image/svg+xml');
     if (kind === 'dxf') return download(name('dxf'), Detail.dxf(PLAN, DTU.sheet, meta), 'application/dxf');
     if (!window.jspdf) { toast('The PDF library could not load. Check your internet connection and reload.'); return; }
-    const list = kind === 'all' ? dtuFloors().flatMap(f => Object.keys(Detail.sheets).map(s => Detail.build(f.plan, s, dtuMeta(f, f.annot)))) : [Detail.build(PLAN, DTU.sheet, meta)];
-    if (!list.length) { toast('There is no office floor to draw.'); return; } return download(name('pdf'), Detail.pdfOf(list).output('blob'), 'application/pdf');
+    const list = kind === 'all' ? dtuFloors().flatMap(f => dtuSheets(f.plan).map(s => Detail.build(f.plan, s, dtuMeta(f, f.annot)))) : [Detail.build(PLAN, DTU.sheet, meta)];
+    if (!list.length) { toast('There is no floor to draw.'); return; } return download(name('pdf'), Detail.pdfOf(list).output('blob'), 'application/pdf');
   } catch (e) { console.warn('Sheet export failed:', e); toast('The sheet could not be made.'); }
 }
 /* ---- levels, ramps, raised floors and notes ---- */

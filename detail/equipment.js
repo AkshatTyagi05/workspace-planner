@@ -19,6 +19,10 @@ const dtAlong = (f, draw) => {                           // draw(L, D) works in 
   const hz = f.w >= f.h, T = ([u, v]) => hz ? [f.x + u, f.y + v] : [f.x + f.w - v, f.y + u];
   return draw(Math.max(f.w, f.h), Math.min(f.w, f.h)).map(p => p.k === 'c' ? { ...p, c: T(p.c) } : { ...p, pts: p.pts.map(T) });
 };
+function dtBench(f, hz, up) {                            // up: seat towards smaller x or y, back on the other side
+  const L = hz ? f.w : f.h, D = hz ? f.h : f.w, B = D * 0.24, n = Math.max(1, Math.round(L / 0.6)), R = (u, v, l, d, r) => { const q = up ? D - v - d : v; return hz ? dtRounded(f.x + u, f.y + q, l, d, r, 'F-FURN') : dtRounded(f.x + q, f.y + u, d, l, r, 'F-FURN'); };
+  return [R(0, 0, L, B, 0.04), ...Array.from({ length: n }, (_, i) => R(i * L / n, B, L / n, D - B, 0.06))];
+}
 Object.assign(DT_SPECIAL, {
   pcounter: f => dtCounter(f, DT_STD.equip.pantry), servery: f => dtCounter(f, DT_STD.equip.servery), fridge: f => DT_EQ.fridge(f.x, f.y, f.w, f.h),
   vending: f => [dtRect(f.x, f.y, f.w, f.h, 'F-FURN'), dtRect(f.x + f.w * 0.12, f.y + f.h * 0.12, f.w * 0.76, f.h * 0.76, 'F-FURN'), dtLine([f.x, f.y + f.h], [f.x + f.w, f.y], 'F-FURN')],
@@ -27,6 +31,14 @@ Object.assign(DT_SPECIAL, {
   cycle: f => dtAlong(f, (L, D) => [dtRounded(L * 0.05, D * 0.4, L * 0.9, D * 0.2, 0.05, 'F-FURN'), dtCircle([L * 0.75][0], D / 2, D * 0.24, 'F-FURN'), dtRounded(L * 0.18, D * 0.3, L * 0.2, D * 0.4, 0.08, 'F-FURN'), dtLine([L * 0.8, D * 0.08], [L * 0.8, D * 0.92], 'F-FURN', 'med'), dtLine([L * 0.12, D * 0.15], [L * 0.12, D * 0.85], 'F-FURN')]),
   foos: f => dtAlong(f, (L, D) => [dtRect(0, D * 0.12, L, D * 0.76, 'F-FURN'), dtRect(L * 0.06, D * 0.2, L * 0.88, D * 0.6, 'F-FURN'), ...Array.from({ length: 8 }, (_, i) => dtLine([L * (0.13 + i * 0.106), i % 2 ? 0 : D * 0.12], [L * (0.13 + i * 0.106), i % 2 ? D * 0.88 : D], 'F-FURN'))]),
   printc: f => dtAlong(f, (L, D) => [dtRect(0, 0, L, D, 'F-FURN'), dtRect(L * 0.08, D * 0.12, Math.min(0.7, L * 0.4), D * 0.76, 'F-FURN'), dtRect(L * 0.08 + 0.08, D * 0.25, Math.min(0.7, L * 0.4) - 0.16, D * 0.3, 'F-FURN'), dtLine([L * 0.62, 0], [L * 0.62, D], 'F-FURN')]),
+  bbench: (f, tops) => {                                 // booth bench: the high back is on the side away from its table
+    const x = f.x + f.w / 2, y = f.y + f.h / 2, hz = f.w >= f.h, to = dtNearest(x, y, tops || []) || [x, y + 1], up = hz ? to[1] < y : to[0] < x;   // up: the table is on the low side
+    return dtBench(f, hz, up);
+  },
+  booth: f => {                                          // two benches facing each other across a table
+    const hz = f.w < f.h, D = (hz ? f.h : f.w) * 0.29, a = hz ? { ...f, h: D } : { ...f, w: D }, b = hz ? { ...f, y: f.y + f.h - D, h: D } : { ...f, x: f.x + f.w - D, w: D };
+    return [...dtBench(a, hz, false), ...dtBench(b, hz, true), hz ? dtRounded(f.x + 0.06, f.y + D + 0.06, f.w - 0.12, f.h - 2 * D - 0.12, 0.05, 'F-FURN') : dtRounded(f.x + D + 0.06, f.y + 0.06, f.w - 2 * D - 0.12, f.h - 0.12, 0.05, 'F-FURN')];
+  },
   csofa: f => {                                          // half-round sofa; f.q = quarter turns
     const q = (f.q || 0) % 4, hz = q % 2 === 0, L = hz ? f.w : f.h, D = hz ? f.h : f.w, R = Math.min(L / 2, D), T = ([u, v]) => q === 0 ? [f.x + u, f.y + v] : q === 1 ? [f.x + f.w - v, f.y + u] : q === 2 ? [f.x + f.w - u, f.y + f.h - v] : [f.x + v, f.y + f.h - u];
     const at = (r, a) => [L / 2 + r * Math.cos(a), R - r * Math.sin(a)], arc = r => Array.from({ length: 25 }, (_, i) => at(r, Math.PI * i / 24)), n = 5, ln = pts => ({ k: 'p', layer: 'F-FURN', pts: pts.map(T) });

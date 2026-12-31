@@ -77,7 +77,7 @@ function floorState(S, id) {
 /* What a floor's layout depends on, whatever order the keys were written in. An edited plan is only reused while this still matches. */
 function flKey(S) {
   const z = {}; Object.entries(S.zones || {}).forEach(([k, o]) => { if (o && Object.keys(o).some(p => o[p] != null && o[p] !== false)) z[k] = o; });
-  return flStable([{ ...S.floor, trace: null }, S.profile, z, S.arch || {}, S.matrix ? S.matrix.rev || S.matrix : 0]);
+  return flStable([{ ...S.floor, trace: null, plate: undefined }, S.profile, z, S.arch || {}, S.matrix ? S.matrix.rev || S.matrix : 0]);
 }
 /* Put the open floor's data into its record (floorSwitch and floorPlans). `plan` = its up-to-date layout: where its stairs stand is
    noted, and the whole layout is kept when it was edited by hand. */
@@ -203,8 +203,8 @@ const FL_USES = [['Z-19', 'Mail & Loading', 45, true], ['Z-15', 'Amenity Lounge'
 const FL_AGAIN = [['Z-10', 'Flex Commons', 70, false], ['Z-12', 'Multipurpose Hall', 80, true], ['Z-15', 'Amenity Lounge', 70, false], ['GARDEN', 'Indoor Garden', 60, false], ['Z-19', 'Building Stores & Utility', 45, true]];
 /* Floor inside pts that none of the rects cover, as the largest rectangles first, down to 0.3 m wide and 0.5 m² (decompose stops at 2.4 m) */
 function flGaps(pts, rects) {
-  const xs = uniqSorted(pts.map(p => p[0]).concat(rects.flatMap(r => [r.x, r.x + r.w]))), ys = uniqSorted(pts.map(p => p[1]).concat(rects.flatMap(r => [r.y, r.y + r.h]))), nx = xs.length - 1, ny = ys.length - 1, out = [];
-  const ok = Array.from({ length: nx }, (_, i) => Array.from({ length: ny }, (_, j) => { const x = (xs[i] + xs[i + 1]) / 2, y = (ys[j] + ys[j + 1]) / 2; return pip([x, y], pts) && !rects.some(r => arHas(r, x, y)); }));
+  const slopes = slopedEdges(pts), all = pts.concat(slopeSteps(slopes)), xs = uniqSorted(all.map(p => p[0]).concat(rects.flatMap(r => [r.x, r.x + r.w]))), ys = uniqSorted(all.map(p => p[1]).concat(rects.flatMap(r => [r.y, r.y + r.h]))), nx = xs.length - 1, ny = ys.length - 1, out = [];
+  const ok = Array.from({ length: nx }, (_, i) => Array.from({ length: ny }, (_, j) => { const x = (xs[i] + xs[i + 1]) / 2, y = (ys[j] + ys[j + 1]) / 2; return pip([x, y], pts) && !rects.some(r => arHas(r, x, y)) && !slopes.some(s => edgeCuts(s, { x: xs[i], y: ys[j], w: xs[i + 1] - xs[i], h: ys[j + 1] - ys[j] })); }));
   for (let g = 0; g < 200; g++) {
     let b = null;
     for (let i0 = 0; i0 < nx; i0++) for (let j0 = 0; j0 < ny; j0++) for (let i1 = i0, jm = ny; i1 < nx && ok[i0][j0]; i1++) {

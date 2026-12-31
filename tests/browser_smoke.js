@@ -13,7 +13,7 @@ const quiet = !process.argv.includes('--full');   // --full prints every value t
   await page.goto('file://' + path.join(__dirname, '..', 'index.html'), { waitUntil: 'load', timeout: 60000 });
   const r = await page.evaluate(async (legacyState) => {
     const out = {};
-    go(5);
+    (go(5), generateLayouts());
     out.doors = document.querySelectorAll('#planSvg .arch-door').length;
     out.errorsBadge = PLAN.arch.diag.counts;
     out.notes = document.querySelector('#planWarn').innerText.split('\n').filter(Boolean).slice(0, 6);
@@ -56,7 +56,7 @@ const quiet = !process.argv.includes('--full');   // --full prints every value t
   ok(r.variants.length === 10 && r.variants.every(v => /\/0$/.test(v)), 'assistant compares 10 options, none with hard errors', r.variants);
   ok(r.legacyLoaded.step === 5 && r.legacyLoaded.sameSig && r.legacyLoaded.keptEdits && r.legacyLoaded.furnitureUntouched && r.legacyLoaded.arch, 'a project file saved by the original app loads with its manual edits', r.legacyLoaded);
   // ---- Layout options gallery ----
-  await page.evaluate(() => { delete S.arch; delete S.floor.balconies; invalidate(); go(5); });
+  await page.evaluate(() => { delete S.arch; delete S.floor.balconies; invalidate(); (go(5), generateLayouts()); });
   await page.waitForFunction(() => document.querySelectorAll('#optGrid .opt svg').length === 10, { timeout: 60000 });
   const g = await page.evaluate(async () => {
     const o = { tiles: [...document.querySelectorAll('#optGrid .opt')].map(b => b.innerText.split('\n').slice(0, 3).join(' | ')), inUse: document.querySelector('#optGrid .opt.on b').innerText };
@@ -128,21 +128,21 @@ const quiet = !process.argv.includes('--full');   // --full prints every value t
   ok(f.flipped && f.flipped !== e.dir && f.hinged !== e.hinge && f.clear, 'flip swing and change hinge work and leave the door clear of furniture', [e.dir, f.flipped, e.hinge, f.hinged, f.clear]);
   ok(f.type === 'sliding' && f.locked && f.kept && f.undo, 'door type, lock, delete protection and undo', f);
   ok(f.inPlace && f.inPlace.style === 'sliding_glass' && f.inPlace.roomsStay && f.inPlace.edited, 'with manual edits the entrance changes in place', f.inPlace);
-  await page.evaluate(() => { delete S.arch; invalidate(); go(5); });
+  await page.evaluate(() => { delete S.arch; invalidate(); (go(5), generateLayouts()); });
   await page.waitForFunction(() => document.querySelectorAll('#optGrid .opt svg').length === 10, { timeout: 60000 });
   await page.evaluate(() => { document.querySelector('#entBox').open = true; document.querySelector('#optCard').scrollIntoView(); });
   await page.screenshot({ path: '/tmp/wp_options.png' });
-  await page.evaluate(() => { const S0 = JSON.parse(JSON.stringify(S)); delete S.arch; S.floor.cores = S.floor.cores; invalidate(); go(5); });
+  await page.evaluate(() => { const S0 = JSON.parse(JSON.stringify(S)); delete S.arch; S.floor.cores = S.floor.cores; invalidate(); (go(5), generateLayouts()); });
   await page.screenshot({ path: '/tmp/wp_step5.png' });
   await page.evaluate(() => { const svg = document.querySelector('#planSvg'); const b = PLAN.zones.find(z => z.zid === 'Z-08').rect; view.plan = [b.x - 6, b.y - 4, 22, 14]; applyVB(svg, 'plan'); });
   await page.screenshot({ path: '/tmp/wp_step5_zoom.png' });
   await page.evaluate(() => { S.floor.balconies = [{ id: 'B1', edge: 2, from: 6, len: 8, depth: 1.8 }]; invalidate(); go(1); });
   await page.screenshot({ path: '/tmp/wp_step1.png' });
-  await page.evaluate(() => { go(5); const b = PLAN.arch.envelope.balconies[0].rect; view.plan = [b.x - 8, b.y - 12, 26, 16]; applyVB(document.querySelector('#planSvg'), 'plan'); });
+  await page.evaluate(() => { (go(5), generateLayouts()); const b = PLAN.arch.envelope.balconies[0].rect; view.plan = [b.x - 8, b.y - 12, 26, 16]; applyVB(document.querySelector('#planSvg'), 'plan'); });
   await page.screenshot({ path: '/tmp/wp_step5_bal.png' });
   // ---- stairs, lifts and washrooms per layout ----
   const tiles = () => page.waitForFunction(() => document.querySelectorAll('#optGrid .opt svg').length === 10, { timeout: 60000 });
-  await page.reload({ waitUntil: 'load' }); await page.evaluate(() => go(5)); await tiles();
+  await page.reload({ waitUntil: 'load' }); await page.evaluate(() => (go(5), generateLayouts())); await tiles();
   const c1 = await page.evaluate(() => { const at = p => JSON.stringify(p.cores.map(c => [c.x, c.y])); return { n: new Set(OPTION_VARIANTS.map(v => at(OPT.plans[v]))).size, text: [...document.querySelectorAll('#optGrid .opt')].every(b => /Stairs, lifts, WCs:/.test(b.innerText)), lock: document.querySelector('#optCoreLock').checked }; });
   ok(c1.n === 10 && c1.text && !c1.lock, 'a new project shows ten arrangements of the stairs, lifts and washrooms', c1);
   await page.evaluate(() => document.querySelector('#optCoreLock').click()); await tiles();
@@ -157,7 +157,7 @@ const quiet = !process.argv.includes('--full');   // --full prints every value t
   ok(c3.typical === 'vary' && c3.own === 'fixed' && c3.step1, 'an older project keeps a real core in place; the ready-made one may move', c3);
   ok(c3.off === 'vary' && c3.undo === 'fixed' && c3.ai[0] === 'vary' && c3.ai[1] === 'vary' && c3.ai[2] === 8, 'the setting can be undone and is available to the assistant', c3);
   // ---- floors ----
-  await page.reload({ waitUntil: 'load' }); await page.evaluate(() => go(5)); await tiles();
+  await page.reload({ waitUntil: 'load' }); await page.evaluate(() => (go(5), generateLayouts())); await tiles();
   const tabs = () => page.evaluate(() => ({ names: [...document.querySelectorAll('#floorTabs button')].map(b => b.innerText), on: document.querySelector('#floorTabs .on').innerText, kind: PLAN && PLAN.floorKind || 'office', sig: PLAN.sig === planSig(), del: document.querySelector('#floorDel').disabled }));
   const press = async sel => { await page.click(sel); await new Promise(r => setTimeout(r, 200)); return tabs(); };
   const checked = () => page.waitForFunction(() => document.querySelector('#floorCheck').innerText.includes('loor'), { timeout: 60000 });
@@ -165,6 +165,7 @@ const quiet = !process.argv.includes('--full');   // --full prints every value t
   await checked(); const chk = await page.evaluate(() => document.querySelector('#floorCheck').innerText); ok(/Floors connected/.test(chk), 'the floor bar reports that the floors connect', chk);
   const f1 = await press('[data-floor="ground"]'); await page.evaluate(() => document.querySelector('#floorBar').scrollIntoView()); await page.screenshot({ path: '/tmp/wp_ground.png' }); ok(f1.kind === 'ground' && f1.sig && await page.evaluate(() => /GATE/.test(document.querySelector('#planSvg').textContent)), 'the ground floor opens and shows the gate', f1);
   const f2 = await press('[data-floor="terrace"]'); await page.screenshot({ path: '/tmp/wp_terrace.png' }); ok(f2.kind === 'terrace' && f2.sig && await page.evaluate(() => /PARAPET/.test(document.querySelector('#planSvg').textContent) && document.querySelector('#optCard').style.display === 'none'), 'the terrace opens and shows the parapet', f2);
+  await press('#floorMgrBtn');
   const f3 = await press('#floorAdd'), f4 = await press('#floorDup'), f5 = await press('#floorDown'), f6 = await press('#floorDel'), f7 = await press('#floorUndo');
   ok(f3.on === 'Floor 2' && f3.names.length === 4 && f4.names.length === 5 && f5.names.indexOf(f5.on) === f4.names.indexOf(f4.on) - 1 && f6.names.length === 4 && f7.names.join() === f5.names.join() && f7.sig, 'add, duplicate, move, remove and undo work from the floor bar', [f3, f4, f5, f6, f7].map(x => x.names.join()));
   const last = await page.evaluate(() => { while (S.floors.length > 1) document.querySelector('#floorDel').click(); return { n: S.floors.length, off: document.querySelector('#floorDel').disabled, plan: !!PLAN }; }); ok(last.n === 1 && last.off && last.plan, 'the last floor cannot be removed', last);

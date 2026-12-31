@@ -190,7 +190,7 @@ function roomGen(zone, P) {
   if (T && T.zid === zone.zid && zone.enclosed) return T.table || zone.tpl === 'm4' ? roomTable : T.zid === 'Z-02' ? roomSpot(roomFocus) : roomCabin;
   if (!P || !P.rooms) return null;
   if (zone.zid === 'Z-06') return roomBoard;
-  if (zone.zid === 'Z-13') return (g, L, S, z) => { const q = z.seats > 0 ? z : { ...z, seats: Math.max(2, Math.floor(L * S / 1.5)) }; return (S < 2.7 ? roomCafe : GEN['Z-13'])(g, L, S, q); };   // a second dining area has no seat target of its own
+  if (zone.zid === 'Z-13') return (g, L, S, z) => { const q = z.seats > 0 ? z : { ...z, seats: Math.max(2, Math.floor(L * S / 1.5)) }; return (S < 2.7 ? roomCafe : GEN['Z-13'])(g, L, S, q, P); };   // a second dining area has no seat target of its own
   if (zone.zid === 'Z-20' && !(zone.seats > 0)) return (g, L, S, z) => GEN['Z-20'](g, L, S, { ...z, seats: 8 * Math.floor(L / 0.42) });   // nor has a second locker bay
   if (zone.zid === 'Z-14') return roomPantry;
   return ['Z-10', 'Z-11', 'Z-15'].includes(zone.zid) ? roomSpot(roomSocial) : null;

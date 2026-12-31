@@ -36,7 +36,9 @@ const DT_SPECIAL = {
   tvc: f => [dtRect(f.x, f.y, f.w, f.h, 'F-FURN'), dtLine([f.x + f.w * 0.2, f.y + f.h / 2], [f.x + f.w * 0.8, f.y + f.h / 2], 'F-FURN', 'thick')],
   tt: f => [dtRect(f.x, f.y, f.w, f.h, 'F-FURN'), dtLine([f.x + f.w / 2, f.y - 0.1], [f.x + f.w / 2, f.y + f.h + 0.1], 'F-FURN', 'med')],
   bed: f => [dtRounded(f.x, f.y, f.w, f.h, 0.08, 'F-FURN'), dtRounded(f.x + 0.08, f.y + 0.08, 0.38, f.h - 0.16, 0.1, 'F-FURN')],
-  locker: f => [dtRect(f.x, f.y, f.w, f.h, 'F-FURN'), dtLine([f.x, f.y], [f.x + f.w, f.y + f.h], 'F-FURN')]
+  locker: f => [dtRect(f.x, f.y, f.w, f.h, 'F-FURN'), dtLine([f.x, f.y], [f.x + f.w, f.y + f.h], 'F-FURN')],
+  hvac: f => { const x = f.x + f.w / 2, y = f.y + f.h / 2, r = Math.min(f.w, f.h) * 0.36; return [{ ...dtRect(f.x - 0.12, f.y - 0.12, f.w + 0.24, f.h + 0.24, 'F-FURN', { pen: 'thin' }), dash: '4 3' }, dtRect(f.x, f.y, f.w, f.h, 'F-FURN', { pen: 'med' }), dtCircle(x, y, r, 'F-FURN'), dtCircle(x, y, r * 0.2, 'F-FURN'), dtLine([x - r * 0.7, y - r * 0.7], [x + r * 0.7, y + r * 0.7], 'F-FURN'), dtLine([x + r * 0.7, y - r * 0.7], [x - r * 0.7, y + r * 0.7], 'F-FURN')]; },   // condenser on its plinth, fan on top
+  turnstile: f => { const hz = f.w > f.h, x = f.x + f.w / 2, y = f.y + f.h / 2, g = Math.min(f.w, f.h) / 2 + 0.24, wing = s => hz ? dtLine([x, y + s * f.h / 2], [x, y + s * g], 'A-GLASS', 'med') : dtLine([x + s * f.w / 2, y], [x + s * g, y], 'A-GLASS', 'med'); return [dtRounded(f.x, f.y, f.w, f.h, 0.08, 'F-FURN', { fill: '#fff' }), hz ? dtLine([f.x + 0.1, y], [f.x + f.w - 0.1, y], 'F-FURN') : dtLine([x, f.y + 0.1], [x, f.y + f.h - 0.1], 'F-FURN'), wing(-1), wing(1)]; }
 };
 const DT_CABINET = /cred|store|file|side|^av$|rack|almirah|printc|cab|pcounter|media/;
 function dtItem(f, tops) {                             // linework for one furn item
@@ -46,7 +48,7 @@ function dtItem(f, tops) {                             // linework for one furn 
       const to = dtNearest(f.cx, f.cy, tops), ang = to ? Math.atan2(to[1] - f.cy, to[0] - f.cx) + Math.PI / 2 : 0;
       out.push(...dtPlace(dtChair(f.r, f.t !== 'tchair' && f.t !== 'cafechair'), f.cx, f.cy, ang));
     } else { out.push(dtCircle(f.cx, f.cy, f.r, DT_WORKTOP.test(f.t) ? 'F-FURN' : 'F-SEAT', { fill: '#fff' })); if (/stool|pouf|bean/.test(f.t)) out.push(dtCircle(f.cx, f.cy, f.r * 0.65, 'F-SEAT')); }
-  } else if (DT_SPECIAL[f.t]) out.push(...DT_SPECIAL[f.t](f));
+  } else if (DT_SPECIAL[f.t]) out.push(...DT_SPECIAL[f.t](f, tops));
   else if (f.sh === 'rr') out.push(dtRounded(f.x, f.y, f.w, f.h, Math.min(f.w, f.h) / 2, 'F-FURN'));
   else {
     out.push(dtRect(f.x, f.y, f.w, f.h, 'F-FURN'));

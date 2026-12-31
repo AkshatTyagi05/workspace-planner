@@ -111,10 +111,14 @@ const arMatrix = cfg => (cfg && cfg.matrix) || (typeof MATRIX_RULES !== 'undefin
 /* ---------- circulation-first reservation (called by buildPlan before packing) ---------- */
 /* greedy rectangle cover of the parts of `rect` inside the floor and outside the obstacles */
 function arPieces(rect, pts, obst, minSide) {
-  const xs = uniqSorted([rect.x, rect.x + rect.w, ...pts.map(p => p[0]), ...obst.flatMap(o => [o.x, o.x + o.w])].filter(v => v >= rect.x - 1e-6 && v <= rect.x + rect.w + 1e-6));
-  const ys = uniqSorted([rect.y, rect.y + rect.h, ...pts.map(p => p[1]), ...obst.flatMap(o => [o.y, o.y + o.h])].filter(v => v >= rect.y - 1e-6 && v <= rect.y + rect.h + 1e-6));
+  const slopes = slopedEdges(pts).filter(s => edgeCuts(s, rect)), cut = slopes.flatMap(([a, b]) => {   // where a sloping side enters and leaves the rectangle
+    const out = [], at = t => { const p = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]; if (t >= 0 && t <= 1 && p[0] > rect.x - 1e-6 && p[0] < rect.x + rect.w + 1e-6 && p[1] > rect.y - 1e-6 && p[1] < rect.y + rect.h + 1e-6) out.push(p); };
+    [rect.x, rect.x + rect.w].forEach(v => at((v - a[0]) / (b[0] - a[0]))); [rect.y, rect.y + rect.h].forEach(v => at((v - a[1]) / (b[1] - a[1]))); return out;
+  });
+  const xs = uniqSorted([rect.x, rect.x + rect.w, ...pts.concat(cut).map(p => p[0]), ...obst.flatMap(o => [o.x, o.x + o.w])].filter(v => v >= rect.x - 1e-6 && v <= rect.x + rect.w + 1e-6));
+  const ys = uniqSorted([rect.y, rect.y + rect.h, ...pts.concat(cut).map(p => p[1]), ...obst.flatMap(o => [o.y, o.y + o.h])].filter(v => v >= rect.y - 1e-6 && v <= rect.y + rect.h + 1e-6));
   const nx = xs.length - 1, ny = ys.length - 1, ok = [];
-  for (let i = 0; i < nx; i++) { ok[i] = []; for (let j = 0; j < ny; j++) { const cx = (xs[i] + xs[i + 1]) / 2, cy = (ys[j] + ys[j + 1]) / 2; ok[i][j] = pip([cx, cy], pts) && !obst.some(o => arHas(o, cx, cy)); } }
+  for (let i = 0; i < nx; i++) { ok[i] = []; for (let j = 0; j < ny; j++) { const cx = (xs[i] + xs[i + 1]) / 2, cy = (ys[j] + ys[j + 1]) / 2; ok[i][j] = pip([cx, cy], pts) && !obst.some(o => arHas(o, cx, cy)) && !slopes.some(s => edgeCuts(s, { x: xs[i], y: ys[j], w: xs[i + 1] - xs[i], h: ys[j + 1] - ys[j] })); } }
   const out = [];
   for (;;) {
     let best = null;
@@ -134,6 +138,11 @@ function arPieces(rect, pts, obst, minSide) {
     out.push({ x: best.x, y: best.y, w: best.w, h: best.h });
   }
   return out;
+}
+/* corridors that would run through a sloping outer wall stop at it; one that cannot is left alone */
+function archTrimSlopes(corridors, pts, C) {
+  const S = slopedEdges(pts); if (!S.length) return;
+  corridors.forEach(k => { if (!S.some(s => edgeCuts(s, k, 2e-3))) return; const p = arPieces(k, pts, [], Math.min(C, k.w, k.h))[0]; if (p && Math.max(p.w, p.h) >= 1) Object.assign(k, p); });
 }
 function arClusters(rects, tol) {
   const n = rects.length, par = rects.map((_, i) => i), f = i => par[i] === i ? i : (par[i] = f(par[i]));
@@ -321,7 +330,7 @@ function archReserveCirculation(S, pts, cores, ent, C, V, cols, E) {
       // snap both ends to the real facade / obstacle faces
       const a = snap(f0 + dir * (t0 - 0.05)), z = snap(f0 + dir * (t1 - 0.05)), lo = Math.min(a, z), hi = Math.max(a, z);
       if (hi - lo < 1.5) return null;
-      return vert ? { x: lc - half, y: lo, w: C, h: hi - lo } : { x: lo, y: lc - half, w: hi - lo, h: C };
+      const q = vert ? { x: lc - half, y: lo, w: C, h: hi - lo } : { x: lo, y: lc - half, w: hi - lo, h: C }; archTrimSlopes([q], pts, C); return q;
     };
     // keep the spine (and so the entrance) off structural columns: slide it sideways up to 3 m if needed
     const lc0 = vert ? clamp(ent[0], b.x + half, b.x + b.w - half) : clamp(ent[1], b.y + half, b.y + b.h - half);
@@ -436,7 +445,7 @@ function arBalconyEdge(A, A2, B2, B, e, sp) {
   return { railT: t, railBand: [A, A2, B2, B, b1, b2, a2, a1], sill: { height_mm: 15, a: A, b: B } };
 }
 /* Glazing: explicit S.floor.windows [{ edge, from, len, sill, head }] or, when none are given, assumed
-   ribbon glazing on every orthogonal facade stretch that is not a core wall or a door. */
+   ribbon glazing on every facade stretch that is not a core wall or a door. A curve is a run of short sides: its windows run on from one to the next. */
 /* The mouth of a recessed portal is an opening in the facade although its door stands further in */
 const arMouth = plan => { const E = plan.arch && plan.arch.entrance; if (!E || E.foyer !== 'recess') return []; const r = arFoyer(E), hz = E.n[1] !== 0; return [hz ? { x1: r.x, y1: E.at[1], x2: r.x + r.w, y2: E.at[1] } : { x1: E.at[0], y1: r.y, x2: E.at[0], y2: r.y + r.h }]; };
 function arGlazing(plan, cfg, doors) {
@@ -448,9 +457,11 @@ function arGlazing(plan, cfg, doors) {
     cfg.windows.forEach(w => { const e = edges[Math.round(+w.edge)]; if (!e) return; const s = clamp(+w.from || 0, 0, e.L), t = clamp(s + (+w.len || 0), s, e.L); if (t - s > 0.1) out.push(seg(e, s, t, { sill: +w.sill || 0.9, head: +w.head || 2.1, assumed: false })); });
     return out;
   }
-  edges.forEach(e => {
-    if (!e.ortho || e.L < 1.6) return;
-    let iv = [[0.3, e.L - 0.3]];
+  const N = edges.length, soft = (e, f) => !(e.ortho && f.ortho) && e.ux * f.ux + e.uy * f.uy > 0.88;   // the outline carries on in a curve here (under 28 degrees)
+  edges.forEach((e, i) => {
+    const on0 = soft(edges[(i + N - 1) % N], e), on1 = soft(e, edges[(i + 1) % N]), arc = on0 || on1;
+    if (e.L < (arc ? 0.4 : 1.6)) return;
+    let iv = [[on0 ? 0 : 0.3, e.L - (on1 ? 0 : 0.3)]];
     const cut = (s, t) => { iv = iv.flatMap(([a, b]) => t <= a || s >= b ? [[a, b]] : [[a, Math.max(a, s)], [Math.min(b, t), b]].filter(([p, q]) => q - p > 1e-6)); };
     const proj = (x, y) => (x - e.a[0]) * e.ux + (y - e.a[1]) * e.uy;
     const offLine = (x, y) => Math.abs((x - e.a[0]) * e.nx + (y - e.a[1]) * e.ny);
@@ -459,7 +470,7 @@ function arGlazing(plan, cfg, doors) {
       if (on.length >= 2) { const ps = on.map(p => proj(p[0], p[1])); cut(Math.min(...ps) - 0.05, Math.max(...ps) + 0.05); }
     });
     (doors || []).forEach(d => { if (offLine(d.x1, d.y1) < 0.06 && offLine(d.x2, d.y2) < 0.06) { const s = proj(d.x1, d.y1), t = proj(d.x2, d.y2); cut(Math.min(s, t) - 0.1, Math.max(s, t) + 0.1); } });
-    iv.filter(([a, b]) => b - a >= 0.9).forEach(([a, b]) => out.push(seg(e, a, b, { sill: 0.9, head: 2.4, assumed: true })));
+    iv.filter(([a, b]) => b - a >= (arc ? 0.3 : 0.9)).forEach(([a, b]) => out.push(seg(e, a, b, { sill: 0.9, head: 2.4, assumed: true })));
   });
   return out;
 }
@@ -1139,7 +1150,7 @@ function arRecount(z, gone) {
   if (z.zid === 'Z-01') z.placedN = z.furn.filter(f => f.t === 'desk').length;
   else if (z.zid === 'Z-02') z.placedN = Math.max(0, (z.placedN || 0) - n(/pod/));
   else if (z.zid === 'Z-20') z.placedN = Math.max(0, (z.placedN || 0) - 4 * n(/^locker$/));
-  else if ((z.placedN || 0) > 1) z.placedN = Math.max(0, (z.placedN || 0) - gone.filter(f => arIsSeat(f.t)).length);
+  else if ((z.placedN || 0) > 1) z.placedN = Math.max(0, (z.placedN || 0) - gone.reduce((t, f) => t + (arIsSeat(f.t) ? 1 : boothSeats(f.t)), 0));
   z.archRepaired = (z.archRepaired || 0) + gone.length;
 }
 

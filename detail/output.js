@@ -2,7 +2,7 @@
 const dtEsc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const dtN = v => Math.round(v * 1000) / 1000;
 /* dy centres the capitals on the point: browsers round the built-in baselines at these small sizes, and some viewers ignore them */
-const dtSVGText = p => `<text x="${dtN(p.at[0])}" y="${dtN(p.at[1])}" font-size="${dtN(p.h * 1.35)}" text-anchor="${p.anchor}" dy="${dtN(p.h * 0.486)}" text-rendering="geometricPrecision" fill="#000"${p.bold ? ' font-weight="bold"' : ''}${p.halo ? ` paint-order="stroke" stroke="#fff" stroke-linejoin="round" stroke-width="${dtN(p.h * 0.45)}"` : ''}${p.rot ? ` transform="rotate(${p.rot} ${dtN(p.at[0])} ${dtN(p.at[1])})"` : ''}>${dtEsc(p.text)}</text>`;
+const dtSVGText = p => `<text x="${dtN(p.at[0])}" y="${dtN(p.at[1])}" font-size="${dtN(p.h * 1.35)}" text-anchor="${p.anchor}" dy="${dtN(p.h * 0.486)}" text-rendering="geometricPrecision" fill="${p.color || '#000'}"${p.bold ? ' font-weight="bold"' : ''}${p.halo ? ` paint-order="stroke" stroke="#fff" stroke-linejoin="round" stroke-width="${dtN(p.h * 0.45)}"` : ''}${p.rot ? ` transform="rotate(${p.rot} ${dtN(p.at[0])} ${dtN(p.at[1])})"` : ''}>${dtEsc(p.text)}</text>`;
 function dtToSVG(d) {
   const { view: v, paper } = d, k = v.w / paper[0];
   let h = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${dtN(v.x)} ${dtN(v.y)} ${dtN(v.w)} ${dtN(v.h)}" width="${paper[0]}mm" height="${paper[1]}mm" font-family="Arial, sans-serif"><rect x="${dtN(v.x)}" y="${dtN(v.y)}" width="${dtN(v.w)}" height="${dtN(v.h)}" fill="#fff"/>`;
@@ -19,7 +19,7 @@ function dtToDXF(d) {                                     // ASCII R12, millimet
   const out = [], add = (...a) => { for (let i = 0; i < a.length; i += 2) out.push(a[i], a[i + 1]); }, top = d.view.y + d.view.h;
   const X = x => (x * 1000).toFixed(1), Y = y => ((top - y) * 1000).toFixed(1);
   add(0, 'SECTION', 2, 'HEADER', 9, '$ACADVER', 1, 'AC1009', 9, '$INSUNITS', 70, 4, 0, 'ENDSEC');
-  const names = Object.keys(DT_STD.layers), groups = [], blocks = new Map(), look = p => [...(p.aci ? [62, p.aci] : []), ...(p.dash ? [6, 'DASHED'] : [])], text = v => String(v).replace(/±/g, '%%p').replace(/[^\x20-\x7e]/g, '?');
+  const used = new Set(d.prims.map(p => p.layer)), names = Object.keys(DT_STD.layers).filter(n => !DT_STD.siteLayers.includes(n) || used.has(n)), groups = [], blocks = new Map(), look = p => [...(p.aci ? [62, p.aci] : []), ...(p.dash ? [6, 'DASHED'] : [])], text = v => String(v).replace(/±/g, '%%p').replace(/[^\x20-\x7e]/g, '?');
   d.prims.forEach(p => { const g = groups[groups.length - 1]; if (p.b && g && g.b === p.b) g.list.push(p); else groups.push({ b: p.b, list: [p] }); });
   groups.forEach(g => {                                   // each furniture item becomes a block reference; equal items share one definition
     if (!g.b) return; g.list = g.list.map(p => p.k === 'c' ? { ...p, c: [p.c[0] - g.b.x, p.c[1] - g.b.y] } : { ...p, pts: p.pts.map(q => [q[0] - g.b.x, q[1] - g.b.y]) });

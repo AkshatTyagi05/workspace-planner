@@ -49,11 +49,11 @@ function dtTags(plan, k, extra) {                        // k = metres per paper
   });
   (plan.corridors || []).forEach(c => {
     const hz = c.w > c.h, len = hz ? c.w : c.h, w = c.clear ?? Math.min(c.w, c.h); if (len < 6) return;
-    const s = `CORRIDOR WIDTH ${Math.round(w * 1000)} MM`, h0 = Math.min(DT_STD.text.sub * k * 1.15, w * 0.3); let best = null;
-    [1, 0.8, 0.65].forEach((z, size) => { if (best && best.q < 4) return; const h = h0 * z, tw = s.length * 0.95 * h, W = hz ? tw : h * 1.5, H = hz ? h * 1.5 : tw; if (tw > len) return;   // smaller only where no clear spot is left
-    [0.5, 0.1, 0.9].forEach((g, j) => [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8, 0.1, 0.9, 0.02, 0.98].forEach((f, i) => { const x = c.x + (c.w - W) * (hz ? f : g), y = c.y + (c.h - H) * (hz ? g : f), b = { x, y, w: W, h: H }, q = size * 0.3 + (j ? 1.2 : 0) + i * 0.1 + fixed.filter(o => dtOverlap(b, o[0])).length * 4 + used.filter(o => dtOverlap(b, o)).length * 20; if (!best || q < best.q) best = { q, b, h }; })); });   // along the middle first, then to one side, clear of EXIT marks
+    const mm = `${Math.round(w * 1000)} MM`, h0 = Math.min(DT_STD.text.sub * k * 1.15, w * 0.3); let best = null;
+    [[1, 1], [0.8, 1], [0.65, 1], [1, 2], [0.8, 2], [0.65, 2]].forEach(([z, rows], size) => { if (best && best.q < 4) return; const T = rows > 1 ? ['CORRIDOR WIDTH', mm] : [`CORRIDOR WIDTH ${mm}`], h = h0 * z, tw = T[0].length * 0.95 * h, th = h * 1.5 * rows, W = hz ? tw : th, H = hz ? th : tw; if (tw > len || th > Math.min(c.w, c.h)) return;   // smaller, then on two lines, only where no clear spot is left
+    [0.5, 0.1, 0.9].forEach((g, j) => [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8, 0.1, 0.9, 0.02, 0.98].forEach((f, i) => { const x = c.x + (c.w - W) * (hz ? f : g), y = c.y + (c.h - H) * (hz ? g : f), b = { x, y, w: W, h: H }, q = size * 0.3 + (j ? 1.2 : 0) + i * 0.1 + fixed.filter(o => dtOverlap(b, o[0])).length * 4 + used.filter(o => dtOverlap(b, o)).length * 20; if (!best || q < best.q) best = { q, b, h, T }; })); });   // along the middle first, then to one side, clear of EXIT marks
     if (!best || best.q >= 20) return; used.push(best.b);
-    out.push(dtText(best.b.x + best.b.w / 2, best.b.y + best.b.h / 2, s, best.h, { rot: hz ? 0 : -90, halo: true }));
+    best.T.forEach((s, i) => { const off = (i - (best.T.length - 1) / 2) * best.h * 1.45; out.push(dtText(best.b.x + best.b.w / 2 + (hz ? 0 : off), best.b.y + best.b.h / 2 + (hz ? off : 0), s, best.h, { rot: hz ? 0 : -90, halo: true })); });
   });
   return out;
 }

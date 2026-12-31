@@ -13,7 +13,7 @@ async function run(name) {
     const p = await browser.newPage(), errs = []; await p.setViewport({ width: 1600, height: 1000 });
     p.on('pageerror', e => errs.push(e.message)); p.on('console', m => { if (/error|warning/.test(m.type()) && !/net::|Failed to load|ERR_/.test(m.text())) errs.push(m.text()); });
     await p.goto('file://' + path.join(__dirname, '..', 'index.html'), { waitUntil: 'load' });
-    await p.evaluate(async st => { const f = new File([JSON.stringify({ app: 'workspace-planner', v: 2, state: JSON.parse(st) })], 'a.json'), dt = new DataTransfer(); dt.items.add(f); const i = document.querySelector('#fileLoad'); i.files = dt.files; i.dispatchEvent(new Event('change')); await new Promise(r => setTimeout(r, 500)); go(5); document.querySelector('#planSvg').scrollIntoView({ block: 'center' }); }, JSON.stringify({ layoutRot: 0, ...make(name) }));
+    await p.evaluate(async st => { const f = new File([JSON.stringify({ app: 'workspace-planner', v: 2, state: JSON.parse(st) })], 'a.json'), dt = new DataTransfer(); dt.items.add(f); const i = document.querySelector('#fileLoad'); i.files = dt.files; i.dispatchEvent(new Event('change')); await new Promise(r => setTimeout(r, 500)); (go(5), generateLayouts()); document.querySelector('#planSvg').scrollIntoView({ block: 'center' }); }, JSON.stringify({ layoutRot: 0, ...make(name) }));
     const scr = q => p.evaluate(q => { const s = document.querySelector('#planSvg'), t = s.createSVGPoint(); t.x = q[0]; t.y = q[1]; const r = t.matrixTransform(s.getScreenCTM()); return [r.x, r.y]; }, q);
     const drag = async (a, b, mid) => { const [A, B] = [await scr(a), await scr(b)]; await p.mouse.move(A[0], A[1]); await p.mouse.down(); for (let i = 1; i <= 4; i++) await p.mouse.move(A[0] + (B[0] - A[0]) * i / 4, A[1] + (B[1] - A[1]) * i / 4); const r = mid ? await p.evaluate(mid) : null; await p.mouse.up(); return r; };
     const click = async q => { const s = await scr(q); await p.mouse.click(s[0], s[1]); };
@@ -24,6 +24,7 @@ async function run(name) {
     ok(furn[1] === furn[0], 'every furniture item can be picked', furn);
     const s0 = await snap();
     const f = await p.evaluate(() => { for (let zi = 0; zi < PLAN.zones.length; zi++) { const z = PLAN.zones[zi], fi = (z.furn || []).findIndex(f => f.t === 'desk' || f.t === 'mtable'); if (fi >= 0) { const f = z.furn[fi], s = document.querySelector('#planSvg'), m = s.getScreenCTM(), c = f.sh === 'c' ? [f.cx, f.cy] : [f.x + f.w * 0.3, f.y + f.h * 0.3], e = document.elementFromPoint(m.a * c[0] + m.e, m.d * c[1] + m.f), g = e && e.closest('.furn'); if (g && +g.dataset.z === zi && +g.dataset.f === fi) return { zi, fi, c, x: f.sh === 'c' ? f.cx : f.x }; } } return null; });
+    await p.evaluate(() => gridSet({ snap: false }));       // exact distances first, the grid further down
     await drag(f.c, [f.c[0] + 0.5, f.c[1]]);
     const moved = await p.evaluate(f => { const q = PLAN.zones[f.zi].furn[f.fi]; return (q.sh === 'c' ? q.cx : q.x) - f.x; }, f); ok(Math.abs(moved - 0.5) < 0.06, 'dragging a desk moves it', moved);
     await p.evaluate(() => edUndo()); ok(await snap() === s0, 'undo puts the desk back');
@@ -42,6 +43,13 @@ async function run(name) {
     await click(room.c); const h = await p.evaluate(() => { const r = document.querySelector('#selLayer [data-h="e"]').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }), k = (await scr([1, 0]))[0] - (await scr([0, 0]))[0];
     await p.mouse.move(h[0], h[1]); await p.mouse.down(); await p.mouse.move(h[0] - k * 0.25, h[1]); await p.mouse.move(h[0] - k * 0.5, h[1]); await p.mouse.up();
     const rw = await p.evaluate(r => PLAN.zones[r.zi].rect.w, room); ok(Math.abs(rw - room.r.w + 0.5) < 0.06, 'a resize handle changes the room', [room.r.w, rw]); await p.evaluate(() => edUndo()); ok(await snap() === s0, 'undo of resize');
+    // the same drags with Snap on end on the grid, and a group keeps its spacing
+    await p.evaluate(() => { ED.sel = null; gridSet({ snap: true }); });
+    const off = (id, far) => p.evaluate((id, far) => { const b = id.fi != null ? selBox() : PLAN.zones[id.zi].rect, d = v => Math.abs(v / S.grid - Math.round(v / S.grid)) * S.grid; return far ? d(b.x + b.w - PLAN.bb.x) : Math.max(d(b.x - PLAN.bb.x), d(b.y - PLAN.bb.y)); }, id, far);
+    const gaps = () => p.evaluate(() => { const l = selItems().map(itemBox); return JSON.stringify(l.map(q => [(q.x - l[0].x).toFixed(3), (q.y - l[0].y).toFixed(3)])); });
+    await esc(); await click(f.c); const g0 = await gaps(); await esc(); await drag(f.c, [f.c[0] + 0.7, f.c[1] + 0.4]); const e1 = await off(f); ok(e1 < 0.002 && await gaps() === g0 && await snap() !== s0, 'a dragged group snaps as one box', e1); await p.evaluate(() => edUndo()); await esc();
+    await drag(room.c, [room.c[0] + 0.7, room.c[1] + 0.4]); const e2 = await off(room); ok(e2 < 0.002 && await snap() !== s0, 'a dragged room snaps to the grid', e2); await p.evaluate(() => edUndo()); await esc(); await click(room.c);
+    await p.mouse.move(h[0], h[1]); await p.mouse.down(); await p.mouse.move(h[0] - k * 0.3, h[1]); await p.mouse.move(h[0] - k * 0.6, h[1]); await p.mouse.up(); const e3 = await off(room, true); ok(e3 < 0.002 && await snap() !== s0, 'a resized edge snaps to the grid', e3); await p.evaluate(() => edUndo()); ok(await snap() === s0, 'undo of the snapped edits'); await p.evaluate(() => gridSet({ snap: false }));
     await p.evaluate(r => { ED.sel = { z: r.zi, f: null }; edDuplicate(); }, room); ok(await p.evaluate(() => /copy/.test(PLAN.zones[PLAN.zones.length - 1].label) && document.querySelectorAll('#planSvg .zone').length === PLAN.zones.length), 'a room duplicates and is drawn'); await p.evaluate(() => edUndo());
     // add an area
     await p.evaluate(() => { document.querySelector('#addType').value = 'Z-08'; document.querySelector('#edAdd').click(); }); const nz = await p.evaluate(() => PLAN.zones.length), bb = await p.evaluate(() => PLAN.bb);
@@ -78,13 +86,13 @@ async function run(name) {
     const pure = await p.evaluate(() => { const a = JSON.stringify(PLAN); planSVGString(PLAN, showF); return a === JSON.stringify(PLAN); }); ok(pure, 'drawing leaves the plan untouched');
     const plain = await p.evaluate(() => !/dt-ghost/.test(planSVGString(PLAN, {}))); ok(plain, 'thumbnails and exports keep the plain drawing');
     const ms = await p.evaluate(() => { const t = []; for (let i = 0; i < 5; i++) { const a = performance.now(); renderPlan(); t.push(performance.now() - a); } return Math.round(t.sort((a, b) => a - b)[2]); });
-    if (name === 'default_office') {                       // floor bar: ground and terrace keep their own drawing
+    if (name === 'default_office') {                       // floor bar: ground and terrace use the detailed drawing too
       await p.reload({ waitUntil: 'load' });
-      const dn = await p.evaluate(async () => { const q = s => document.querySelector(s), w = () => new Promise(r => setTimeout(r, 300)), cnt = () => PLAN.zones.flatMap(z => z.furn || []).filter(f => f.t === 'desk').length, o = {}; go(2); o.size = q('#deskSize').value; o.off = !q('#denseDesks').checked && !('denseDesks' in S.profile); go(5); await w(); o.a = [cnt(), PLAN.desksPlaced, !!PLAN.deskCheck]; go(2); q('#denseDesks').click(); go(5); await w(); o.b = [cnt(), PLAN.desksPlaced, PLAN.deskCheck && PLAN.deskCheck.served]; const d = PLAN.zones.flatMap(z => z.furn || []).find(f => f.t === 'desk'); o.desk = [Math.min(d.w, d.h), Math.max(d.w, d.h)]; go(2); q('#denseDesks').click(); go(5); await w(); o.c = [cnt(), PLAN.desksPlaced, !!PLAN.deskCheck]; return o; });
+      const dn = await p.evaluate(async () => { const q = s => document.querySelector(s), w = () => new Promise(r => setTimeout(r, 300)), cnt = () => PLAN.zones.flatMap(z => z.furn || []).filter(f => f.t === 'desk').length, o = {}; go(2); o.size = q('#deskSize').value; o.off = !q('#denseDesks').checked && !('denseDesks' in S.profile); (go(5), generateLayouts()); await w(); o.a = [cnt(), PLAN.desksPlaced, !!PLAN.deskCheck]; go(2); q('#denseDesks').click(); (go(5), generateLayouts()); await w(); o.b = [cnt(), PLAN.desksPlaced, PLAN.deskCheck && PLAN.deskCheck.served]; const d = PLAN.zones.flatMap(z => z.furn || []).find(f => f.t === 'desk'); o.desk = [Math.min(d.w, d.h), Math.max(d.w, d.h)]; go(2); q('#denseDesks').click(); (go(5), generateLayouts()); await w(); o.c = [cnt(), PLAN.desksPlaced, !!PLAN.deskCheck]; return o; });
       ok(dn.size === '1.2x0.7' && dn.off, 'new projects start with 1200 x 700 desks and dense runs off', dn); ok(dn.b[0] === dn.b[1] && dn.b[2] === dn.b[0] && Math.abs(dn.desk[0] - 0.7) < 1e-6, 'the checkbox turns dense runs on', dn); ok(JSON.stringify(dn.a) === JSON.stringify(dn.c) && !dn.c[2], 'and off again', dn);
-      await p.evaluate(() => go(5));
+      await p.evaluate(() => (go(5), generateLayouts()));
       const fl = await p.evaluate(async () => { const o = [], w = () => new Promise(r => setTimeout(r, 250)); for (const f of ['ground', 'floor_1', 'terrace', 'floor_1']) { document.querySelector(`[data-floor="${f}"]`).click(); await w(); o.push([PLAN.floorKind || 'office', !!document.querySelector('#planSvg .dt-ghost'), document.querySelectorAll('#planSvg .zone').length > 0]); } return o; });
-      ok(fl.every(([k, det, z]) => z && det === (k === 'office')) && fl.length === 4, 'switching floors', fl);
+      ok(fl.every(([k, det, z]) => z && det) && fl.map(q => q[0]).join() === 'ground,office,terrace,office', 'switching floors', fl);
     }
     ok(!errs.length, 'no page errors or warnings', errs.slice(0, 3)); console.log(`${name}: done, one redraw ${ms} ms`);
   } finally { await browser.close(); }

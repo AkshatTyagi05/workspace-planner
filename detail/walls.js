@@ -92,6 +92,7 @@ function dtMullions(l) {                                  // equal bays: the pre
   return c[1].e < c[0].e - 0.02 ? c[1].n : c[0].n;
 }
 function dtEnvelope(plan) {
+  if (plan.floorKind === 'terrace') return [];             // a roof has a parapet instead (site.js)
   const t = DT_STD.wall.exterior, out = [], A = plan.arch || {};
   const doors = (A.doors || []).filter(d => !d.missing);
   const rings = [plan.pts, dtOffset(plan.pts, t)], panes = (A.envelope && A.envelope.glazing) || [];

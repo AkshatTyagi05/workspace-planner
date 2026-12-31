@@ -8,14 +8,21 @@ const r2 = v => Math.round(v * 100) / 100;
 
 /* ---------- state the assistant sees ---------- */
 function aiEnsurePlan() {
+  if (!REFIT.ok) throw new Error(REFIT.message);
+  layoutDue();                                               // may build to answer, but never counts as the user's Generate
   if (!PLAN || PLAN.sig !== planSig()) { PLAN = buildPlan(S); PLAN.sig = planSig(); }
   return PLAN;
+}
+function aiEditPlan() {                                      // layout edits need a layout the user can see
+  if (layoutDue()) throw new Error(S.generated ? 'The inputs changed, so the layout has to be generated again first. Use generate_layouts if the user wants that.' : 'No layout has been generated yet. Use generate_layouts if the user wants one.');
+  return aiEnsurePlan();
 }
 function aiState() {
   const plan = aiEnsurePlan(), o = plan.bb, fo = bbox(floorPts(S)), st = areaStats(S);
   return {
     current_step: ['', 'Floor plate', 'Workspace profile', 'Areas', 'Program', 'Layout'][S.step],
     building: { open_floor: activeFloor(S).id, floors: floorList(S).map((f, i, l) => ({ id: f.id, name: f.name, kind: f.kind, level: i - Math.max(0, l.findIndex(x => x.kind === 'ground')) })) },
+    layout_on_screen: !layoutHidden(),
     display_units: S.unit === 'ft' ? 'feet' : 'metres',
     floor: { width_m: r2(fo.w), depth_m: r2(fo.h), gross_m2: Math.round(st.gross), usable_m2: Math.round(st.usable) },
     layout: {
@@ -58,7 +65,8 @@ function aiRules() {
 Rules:
 - All tool sizes and coordinates are in METRES. x and y are measured from the top-left corner of the drawing (x to the right, y downwards). The user sees ${S.unit === 'ft' ? 'feet, so convert feet to metres (1 ft = 0.3048 m) and reply in feet' : 'metres'}.
 - "Layout areas" (rooms, open zones, desks) live in Step 5 and are edited with edit_area / add_area / remove_objects kind "area". Changing an area's size refurnishes it to fit.
-- "Exclusions" (lifts, lift lobby, stairs, washrooms, shafts, electrical, server, AHU, refuge) and structural columns live on the floor plate (Step 1). Editing them rebuilds the Step 5 layout, which resets manual layout edits — mention that when it happens.
+- "Exclusions" (lifts, lift lobby, stairs, washrooms, shafts, electrical, server, AHU, refuge) and structural columns live on the floor plate (Step 1). Editing them makes the Step 5 layout out of date: the user has to generate again, which resets manual layout edits — mention that when it happens.
+- Layouts are only built when the user asks. When layout_on_screen is false, layout edits are refused; call generate_layouts only if the user asked for a layout or for an edit that needs one, and say so.
 - When floor_plate.core_arrangement is "vary", every layout except balanced places the stairs, lifts and washrooms its own way (see layout.stairs_lifts_washrooms); exclusion edits then show only in balanced. If the user wants a position of their own in the layout in use, also set core_arrangement "fixed" with set_layout_options and say that it applies to all layouts.
 - Use ids from the state below; after changes the ids of other objects may shift, so call get_state again before further edits in the same request if you removed or added things.
 - Left/right/up/down mean -x/+x/-y/+y. "Move by" uses dx/dy; "move to" uses x/y.
@@ -89,10 +97,10 @@ function aiGuard(fn) {
   return inp => {
     let cfg = null; try { cfg = typeof archCfg === 'function' ? archCfg(S) : null; } catch (e) { cfg = null; }
     if (!cfg || !cfg.enabled || !cfg.strict || typeof archGate !== 'function') return fn(inp);
-    aiEnsurePlan(); const n0 = ED.undo.length;
+    aiEditPlan(); const n0 = ED.undo.length;
     const g = archGate(PLAN, S, () => fn(inp));
     if (g.added.length) {
-      if (ED.undo.length > n0) edUndo();
+      if (ED.undo.length > n0) edUndo(true);
       throw new Error('Rejected by the layout engine: ' + [...new Set(g.added.map(e => e.msg))].slice(0, 3).join(' '));
     }
     return g.out;
@@ -179,7 +187,7 @@ const AI_TOOLS = [
     execute: inp => {
       const ids = [...new Set((inp.ids || []).map(n => Math.round(Number(n))))].sort((a, b) => b - a), done = [];
       if (inp.kind === 'area') {
-        aiEnsurePlan(); pushUndo();
+        aiEditPlan(); pushUndo();
         ids.forEach(i => { if (PLAN.zones[i]) { done.push(PLAN.zones[i].label); PLAN.zones.splice(i, 1); } });
         PLAN.edited = true; ED.sel = null; recountPlan(PLAN); aiShow('layout');
       } else if (inp.kind === 'exclusion') {
@@ -222,7 +230,7 @@ const AI_TOOLS = [
     description: 'Rotate the whole Step 5 layout by 90° clockwise ("cw") or anticlockwise ("ccw"). Returns the new rotation in degrees.',
     inputSchema: { type: 'object', properties: { direction: { type: 'string', enum: ['cw', 'ccw'] }, times: { type: 'integer' } }, required: ['direction'] },
     execute: inp => {
-      aiEnsurePlan(); if (S.step !== 5) go(5);
+      aiEditPlan(); if (S.step !== 5) go(5);
       const n = clamp(Math.round(Number(inp.times) || 1), 1, 3); for (let k = 0; k < n; k++) rotateLayout(inp.direction === 'ccw' ? -1 : 1);
       return { rotation_deg: S.layoutRot };
     }
@@ -245,12 +253,12 @@ const AI_TOOLS = [
       if (bal.length && bal.length !== ops.length) throw new Error('Send balcony ops and layout ops in separate calls.');
       const ent = ops.filter(o => AR_ENTRANCE_OPS.has(o.op));
       if (ent.length && ent.length !== ops.length) throw new Error('Send entrance or layout-option ops and other ops in separate calls.');
-      aiEnsurePlan(); const done = [];
+      bal.length ? aiEnsurePlan() : aiEditPlan(); const done = [];
       if (ent.length) {                                      // each op returns a checked, re-solved plan (or changes a hand-edited one in place)
         const kept = PLAN.edited; pushUndo(); let last = null, rebuilt = false;
         for (const op of ops) {
           let r; try { r = archApplyPatch(PLAN, S, op); } catch (e) { r = { ok: false, errors: [e.message] }; }
-          if (!r.ok) { edUndo(); throw new Error(`Rejected ${op.op}: ${r.errors.join(' ')}`); }
+          if (!r.ok) { edUndo(true); throw new Error(`Rejected ${op.op}: ${r.errors.join(' ')}`); }
           if (r.rebuild) { PLAN = r.plan; ED.sel = null; rebuilt = true; }
           PLAN.sig = planSig(); last = r.result; done.push(op.op);
         }
@@ -261,10 +269,10 @@ const AI_TOOLS = [
         fPushUndo();
         for (const op of ops) { const r = archApplyPatch(PLAN, S, op); if (!r.ok) { fUndo(); throw new Error(`Rejected ${op.op}: ${r.errors.join(' ')}`); } done.push(op.op); }
         floorChanged(); aiShow('layout');
-        return { applied: done, note: 'The floor plate changed, so the layout was rebuilt and manual edits were reset.', balconies: (PLAN && PLAN.arch ? PLAN.arch.envelope.balconies : []).map(b => ({ id: b.id, area_m2: r2(b.area) })) };
+        return { applied: done, note: 'The floor plate changed. The layout has to be generated again, which resets manual edits.', balconies: (aiEnsurePlan().arch ? PLAN.arch.envelope.balconies : []).map(b => ({ id: b.id, area_m2: r2(b.area) })) };
       }
       pushUndo();
-      for (const op of ops) { const r = archApplyPatch(PLAN, S, op); if (!r.ok) { edUndo(); throw new Error(`Rejected ${op.op}: ${r.errors.join(' ')}`); } done.push(op.op + (r.result && r.result.door ? ' ' + r.result.door : '')); }
+      for (const op of ops) { const r = archApplyPatch(PLAN, S, op); if (!r.ok) { edUndo(true); throw new Error(`Rejected ${op.op}: ${r.errors.join(' ')}`); } done.push(op.op + (r.result && r.result.door ? ' ' + r.result.door : '')); }
       PLAN.edited = true; aiShow('layout');
       return { applied: done, errors_now: PLAN.arch ? PLAN.arch.diag.counts.errors : null, warnings_now: PLAN.arch ? PLAN.arch.diag.counts.warnings : null };
     }
@@ -274,13 +282,24 @@ const AI_TOOLS = [
     description: 'Switch the layout variant (balanced | density | collab | daylight | racetrack | linear | hub | perimeter | service | neighbourhood | legacy) and/or the code preset (lenient | nbc-business | nbc-residential | off), or mark the floor sprinklered (extends travel-distance limits). core_arrangement: "vary" lets each layout place the stairs, lifts and washrooms differently, "fixed" keeps them where they are drawn on the floor plate in every layout. Rebuilds the layout.',
     inputSchema: { type: 'object', properties: { variant: { type: 'string', enum: ['balanced', 'density', 'collab', 'daylight', 'racetrack', 'linear', 'hub', 'perimeter', 'service', 'neighbourhood', 'legacy'] }, code_preset: { type: 'string', enum: ['lenient', 'nbc-business', 'nbc-residential', 'off'] }, sprinklered: { type: 'boolean' }, core_arrangement: { type: 'string', enum: ['vary', 'fixed'] } } },
     execute: inp => {
-      const a = Object.assign({}, S.arch);
+      const due = layoutDue(), a = Object.assign({}, S.arch);
       if (inp.variant && LAYOUT_VARIANTS[inp.variant]) a.variant = inp.variant;
       if (inp.code_preset && CODE_PRESETS[inp.code_preset]) a.code = inp.code_preset;
       if (typeof inp.sprinklered === 'boolean') a.sprinklered = inp.sprinklered;
       if (inp.core_arrangement === 'vary' || inp.core_arrangement === 'fixed') S.floor.coreMode = inp.core_arrangement;
-      S.arch = a; invalidate(); aiShow('layout'); aiEnsurePlan();
-      return { variant: PLAN.arch ? PLAN.arch.cfg.variant : a.variant, code_preset: PLAN.arch ? PLAN.arch.cfg.code : a.code, errors: PLAN.arch ? PLAN.arch.diag.counts.errors : null, desks_placed: PLAN.desksPlaced, note: 'Layout rebuilt; manual edits were reset.' };
+      S.arch = a; if (due) invalidate(); else { PLAN = null; view.plan = null; ED.undo = []; }
+      aiShow('layout'); aiEnsurePlan();
+      return { variant: PLAN.arch ? PLAN.arch.cfg.variant : a.variant, code_preset: PLAN.arch ? PLAN.arch.cfg.code : a.code, errors: PLAN.arch ? PLAN.arch.diag.counts.errors : null, desks_placed: PLAN.desksPlaced, note: due ? 'Setting saved. It applies when the user generates the layouts.' : 'Layout rebuilt; manual edits were reset.' };
+    }
+  },
+  {
+    name: 'generate_layouts',
+    description: 'Build the layout and the layout options from the current inputs, like the Generate layouts button. Resets manual edits. Only when the user asked for a layout.',
+    inputSchema: { type: 'object', properties: {} },
+    execute: () => {
+      for (let n = 1; n < 5; n++) { const e = flowErrors(n)[0]; if (e) throw new Error(e.msg); }
+      if (!generateLayouts()) throw new Error('The layout could not be built from these inputs.');
+      return { desks_placed: PLAN.desksPlaced, desks_required: PLAN.desksReq, errors: PLAN.arch ? PLAN.arch.diag.counts.errors : null };
     }
   },
   {
@@ -296,6 +315,7 @@ const AI_TOOLS = [
     execute: inp => {
       const n = clamp(Math.round(Number(inp.steps) || 1), 1, 10);
       if (inp.scope === 'building') { let k = 0; while (k < n && floorUndo()) k++; if (!k) throw new Error('Nothing to undo in the list of floors.'); return { undone: k }; }
+      if (inp.scope !== 'floor') aiEditPlan();
       for (let k = 0; k < n; k++) inp.scope === 'floor' ? fUndo() : edUndo();
       aiShow(inp.scope === 'floor' ? 'floor' : 'layout'); return { undone: n };
     }

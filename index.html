@@ -51,12 +51,25 @@ nav.steps button{border:none;background:none;padding:8px 14px;border-radius:999p
 nav.steps button b{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:50%;background:var(--soft);font-size:12px}
 nav.steps button.active{background:var(--accent-soft);color:var(--accent);font-weight:600}
 nav.steps button.active b{background:var(--accent);color:#fff}
-.floor-bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 20px;background:var(--panel);border-bottom:1px solid var(--line)}
-.floor-tabs{display:flex;flex-wrap:wrap;gap:4px;margin-right:8px}
-.floor-name,.floor-opts label{font-size:12.5px;color:var(--muted);display:inline-flex;gap:5px;align-items:center}
-.floor-name input{width:120px}.floor-opts{display:inline-flex;flex-wrap:wrap;gap:10px;align-items:center}.floor-opts input[type=number]{width:62px}
-.floor-name input,.floor-opts input[type=number],.floor-opts select{padding:3px 6px;border:1px solid var(--line);border-radius:6px;background:#fff}
-.floor-check{flex-basis:100%;font-size:12.5px;color:var(--muted)}.floor-check:empty{display:none}.floor-check .bad{color:var(--bad)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+[hidden]{display:none!important}
+.ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}
+.floor-bar{position:relative;z-index:15;display:flex;gap:8px;align-items:center;padding:6px 20px;background:var(--panel);border-bottom:1px solid var(--line)}
+.floor-bar>.btn{flex:none}
+.floor-tabs{display:flex;min-width:0;overflow:auto;scrollbar-width:thin;border:1px solid var(--line);border-radius:8px;background:#fff}
+.floor-tabs .btn{flex:none;border:0;border-radius:0}.floor-tabs .btn+.btn{border-left:1px solid var(--line)}
+.floor-tabs .btn.on{font-weight:600}.floor-tabs .btn:focus-visible{outline-offset:-2px}
+.floor-name,.floor-opts label{font-size:12.5px;color:var(--muted);display:flex;gap:8px;align-items:center;justify-content:space-between}
+.floor-name input{width:170px}.floor-opts{display:grid;gap:8px}.floor-opts:empty{display:none}.floor-opts input[type=number]{width:80px}.floor-opts label:has([type=checkbox]){justify-content:flex-start}
+.floor-name input,.floor-opts input[type=number],.floor-opts select{padding:4px 6px;border:1px solid var(--line);border-radius:6px;background:#fff;color:var(--ink)}
+.pop{position:absolute;z-index:30;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);box-shadow:0 8px 28px rgba(16,24,40,.18);padding:12px}
+.floor-mgr{top:calc(100% + 4px);left:20px;width:310px;max-width:calc(100vw - 32px);display:grid;gap:10px}
+.pop-row{display:flex;flex-wrap:wrap;gap:6px}.pop-sep{border-top:1px solid var(--line);padding-top:10px}
+.floor-check{position:relative;flex:none;font-size:12.5px;color:var(--muted)}.floor-check:empty{display:none}.floor-check .bad{color:var(--bad)}
+.floor-check summary{list-style:none;color:inherit}.floor-check summary::-webkit-details-marker{display:none}
+.floor-check .pop{top:calc(100% + 6px);left:0;width:300px;max-width:calc(100vw - 32px);max-height:50vh;overflow:auto;display:grid;gap:6px}
+.keys-pop{top:calc(100% + 4px);right:0;width:370px;max-width:100%}
+.keys-pop dl{display:grid;grid-template-columns:auto 1fr;gap:5px 14px;margin:0;font-size:12.5px}.keys-pop dt{font-weight:600;white-space:nowrap}.keys-pop dd{margin:0;color:var(--muted)}
 main{padding:20px;max-width:1500px;margin:0 auto}
 section.step{display:none}
 section.step.active{display:block}
@@ -78,27 +91,40 @@ label.f textarea{font-family:Consolas,monospace;font-size:12px;min-height:90px}
 .canvas-wrap svg{user-select:none;-webkit-user-select:none;display:block;width:100%;height:calc(100vh - 230px);min-height:420px;touch-action:none;cursor:grab}
 .canvas-wrap svg.draw{cursor:crosshair}
 .canvas-tools{position:absolute;top:10px;left:10px;display:flex;gap:6px;flex-wrap:wrap}
-.plan-toolbar{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:10px 12px;margin-bottom:10px}
-.tb-group{display:flex;flex-wrap:wrap;gap:6px;align-items:center;min-width:0}
-.tb-label{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin-right:2px}
+.tb-wrap{position:relative;z-index:12;grid-column:1/-1}
+.plan-toolbar{display:flex;align-items:center;overflow-x:auto;scrollbar-width:thin;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:6px 4px}
+.tb-group{display:flex;gap:4px;align-items:center;flex:none;padding:0 8px}
+.tb-group+.tb-group{border-left:1px solid var(--line)}.tb-end{margin-left:auto}
+.plan-toolbar .btn,.selbar .btn{position:relative;display:inline-flex;align-items:center;gap:5px}
+.plan-toolbar .btn:not(.primary):not(.on):not(select){border-color:transparent}
+.btn:disabled{opacity:.45;cursor:default}
 .tb-select{padding:3px 6px;max-width:190px}
 .tb-danger{color:var(--bad)}
-.tb-help{flex-basis:100%;margin:0;font-size:12px;color:var(--muted)}
 .canvas-wrap #planSvg,.canvas-wrap #floorSvg{height:max(380px,calc(100vh - 340px))}
 #floorSvg .bel{cursor:move}
 #floorSvg.draw .bel{cursor:crosshair}
-.plan-toolbar:not(.editing) #addType,.plan-toolbar:not(.editing) #edAdd,.plan-toolbar:not(.editing) #edRot,.plan-toolbar:not(.editing) #edDup,.plan-toolbar:not(.editing) #edDel,.plan-toolbar:not(.editing) #edUndo{opacity:.45}
-.ed-hint{position:absolute;top:10px;left:10px;background:rgba(255,255,255,.95);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:12px;color:var(--muted);max-width:46%}
-.ed-hint:empty{display:none}
-.ed-hint.bad{border-color:#F0B8B0;color:var(--bad);background:#FFF5F4}
+.plan-toolbar:not(.editing) #addType,.plan-toolbar:not(.editing) #edAdd{opacity:.45}
+.stage{display:flex;gap:8px;min-width:0}.stage .canvas-wrap{flex:1;min-width:0}
+.canvas-wrap svg.ic{width:16px;height:16px;min-height:0;cursor:inherit}
+.plan-status{display:flex;gap:4px 16px;align-items:center;justify-content:space-between;min-height:28px;font-size:12.5px;color:var(--muted);padding-top:4px}
+.ed-hint{min-width:0;font-variant-numeric:tabular-nums}.ed-hint:empty::before{content:"Nothing selected"}
+.ed-hint.bad{color:var(--bad)}
+#planStats{text-align:right}#planStats b{color:var(--ink)}
+.side{display:flex;flex-direction:column;min-height:0}
+.side-tabs{display:flex;flex:none;border-bottom:1px solid var(--line);margin-bottom:10px}
+.side-tabs button{flex:1;border:0;background:none;padding:8px 4px;cursor:pointer;color:var(--muted);border-bottom:2px solid transparent;margin-bottom:-1px}
+.side-tabs button:hover{color:var(--ink)}.side-tabs [aria-selected=true]{color:var(--accent);border-bottom-color:var(--accent);font-weight:600}
+.side-tabs button:focus-visible{outline-offset:-2px}
+.side-panel{max-height:none;overflow:visible;padding-bottom:64px}.side-panel>*{margin:0 0 12px}
+.side-panel #optGrid{max-height:none}
 #planSvg.editing{cursor:default}
 #planSvg.editing .furn,#planSvg.editing .zone{cursor:move}
 #planSvg.dragging,#planSvg.dragging *{cursor:grabbing!important}
+#planSvg.resizing,#planSvg.resizing *{cursor:var(--rz)!important}
 #planSvg.adding,#planSvg.adding *{cursor:crosshair!important}
 #planSvg.editing .bel{cursor:pointer}
-.seldel{position:absolute;z-index:5;background:#fff;color:var(--bad);border-color:#F0B8B0;box-shadow:var(--shadow);font-weight:600}
-.seldel:hover{background:#FFF1EF}
-.seldel[hidden]{display:none}
+.selbar{position:absolute;z-index:5;display:flex;gap:2px;padding:3px;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:0 4px 14px rgba(16,24,40,.18)}
+.selbar .btn{border-color:transparent}
 .props{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0}
 .props label{font-size:11.5px;color:var(--muted)}
 .props input,.props select{display:block;width:100%;margin-top:3px;padding:5px 7px;border:1px solid var(--line);border-radius:6px;background:#fff;font-size:13px}
@@ -197,6 +223,15 @@ table.stmt tr.tot td{font-weight:700;border-top:1px solid var(--line)}
 .warnbox:empty{display:none}
 .warnbox li{margin-left:14px}
 .legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;margin-top:10px}
+.f-err{display:block;color:var(--bad);font-size:12.5px;margin:4px 0 8px}[aria-invalid]{border-color:var(--bad)!important}
+nav.steps button:disabled{opacity:.5;cursor:not-allowed}
+#inputSummary{max-width:980px;margin:0 auto}
+.sum-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:0 24px}
+.sum-block{border-top:1px solid var(--line);padding:10px 0 12px;min-width:0}.sum-block p{margin:0 0 2px}
+.card .sum-block h4{margin:0 0 4px;display:flex;justify-content:space-between;align-items:baseline}
+.linkbtn{border:0;background:none;padding:2px 0;color:var(--accent);font-size:12.5px;cursor:pointer;text-transform:none;letter-spacing:0}.linkbtn:hover{text-decoration:underline}
+.sum-areas{list-style:none;margin:0;padding:0;columns:260px;column-gap:24px}.sum-areas li{display:flex;justify-content:space-between;gap:12px;padding:2px 0;break-inside:avoid}
+.sum-act{display:flex;flex-wrap:wrap;gap:8px;border-top:1px solid var(--line);padding-top:14px}
 .foot{display:flex;justify-content:space-between;margin-top:20px}
 .tablewrap{max-height:60vh;overflow:auto;border:1px solid var(--line);border-radius:8px}
 .side-scroll{max-height:calc(100vh - 230px);overflow:auto}
@@ -206,19 +241,124 @@ table.stmt tr.tot td{font-weight:700;border-top:1px solid var(--line)}
 .export .btn{text-align:left;padding:10px 12px}
 .export .btn small{display:block;color:var(--muted);font-size:11.5px}
 .export .btn.primary small{color:#DCE7F8}
-.plan-grid{grid-template-columns:minmax(0,1fr) 360px}
+.plan-grid{grid-template-columns:minmax(0,1fr) 360px}.fit-grid{grid-template-columns:minmax(0,1fr) 380px}
 .grid2>*{min-width:0}
 @media (max-width: 960px){
-  .grid2,.plan-grid{grid-template-columns:minmax(0,1fr)}
+  .grid2,.plan-grid,.fit-grid{grid-template-columns:minmax(0,1fr)}
   .canvas-wrap svg{height:60vh;min-height:320px}
   .side-scroll{max-height:none}
   header.top{flex-wrap:wrap;padding:10px 16px}
   main{padding:16px}
   .top .actions{width:100%}
 }
+/* the layout view fills the window; the canvas and the side panel scroll on their own */
+.plan-grid{gap:10px 16px}.plan-col{min-width:0}
+.planning .foot{margin-top:8px;gap:16px;align-items:center;padding-right:100px}#unitSeg button{white-space:nowrap}.planning .legend{margin:0;justify-content:flex-end}
+body:not(.planning) #legend{display:none}
+@media (min-width:800px){
+  .stage .floor-bar{flex-direction:column;align-items:stretch;width:124px;padding:0;border:0;background:none;max-height:100%}
+  .stage .floor-tabs{flex-direction:column-reverse}
+  .stage .floor-tabs .btn{white-space:normal;padding:8px 6px}.stage .floor-tabs .btn+.btn{border-left:0;border-bottom:1px solid var(--line)}
+  .stage .floor-bar>.btn{padding:5px 4px}.stage .floor-check .pill{display:block;text-align:center;white-space:normal}
+  .stage .floor-mgr,.stage .floor-check .pop{top:0;left:calc(100% + 8px)}
+}
+@media (max-width:799px){
+  .stage{flex-direction:column}.stage .floor-bar{padding:0;border:0;background:none;flex-wrap:wrap}.stage .floor-mgr{left:0}
+  .floor-bar{padding:6px 16px;flex-wrap:wrap}.floor-tabs{max-width:100%}
+  .plan-status{align-items:flex-start}.planning .foot{flex-wrap:wrap}.planning .legend{justify-content:flex-start}
+}
+@media (max-width:1599px){
+  .plan-toolbar .btn:not([data-arm]) .lb{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+}
+@media (max-width:1200px){.plan-grid{grid-template-columns:minmax(0,1fr) 320px}.tb-group{padding:0 5px}}
+@media (max-width:960px){.plan-grid{grid-template-columns:minmax(0,1fr)}}
+@media (min-width:961px) and (min-height:600px){
+  body.planning{height:100vh;overflow:hidden;display:flex;flex-direction:column}
+  .planning header.top,.planning nav.steps{flex:none;padding-top:6px;padding-bottom:6px}
+  .planning main{flex:1;min-height:0;width:100%;max-width:none;padding:10px 16px}
+  .planning section.step.active{height:100%;display:flex;flex-direction:column}
+  .planning .plan-grid{flex:1;min-height:0;grid-template-rows:auto minmax(0,1fr);align-items:stretch}
+  .planning .plan-col{display:flex;flex-direction:column;min-height:0}
+  .planning .stage{flex:1;min-height:0}
+  .planning .canvas-wrap #planSvg{position:absolute;inset:0;height:100%;min-height:0}
+  .planning .plan-status,.planning .foot{flex:none}
+  .planning .side-panel{flex:1;min-height:0;overflow-y:auto}
+}
+/* ---------- screen polish: step 1 fills the window, sticky step buttons, light motion ---------- */
+input[type=range],input[type=checkbox]{accent-color:var(--accent)}
+.row>label{min-width:96px}
+.btn,.opt,.style-card,.kpi,.seg button,nav.steps button,nav.steps button b,.floor-tabs .btn,.ai-fab{transition:background-color .15s,border-color .15s,color .15s,box-shadow .15s,transform .15s}
+.btn:not(:disabled):active,.ai-fab:active,.style-card:active,.opt:active{transform:scale(.97)}
+.style-card:hover{border-color:var(--accent);box-shadow:var(--shadow)}
+.kpi:hover{border-color:#C8D8F3;box-shadow:0 4px 14px rgba(16,24,40,.08)}
+.btn.primary:not(:disabled):hover{background:#1A54AB;filter:none}
+nav.steps button:not(:disabled):not(.active):hover{background:var(--soft);color:var(--ink)}
+.zrow:hover td,#progTable tr:not(.cat-h):hover td,#practiceTable tr:hover td{background:#FAFBFD}
+.tb-label{font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+/* the help line gets its own row: squeezed into the button row it wrapped one word per line and made the toolbar very tall */
+.floor-col .plan-toolbar{flex-wrap:wrap;row-gap:4px;overflow:visible}
+.floor-col .tb-help{flex:1 0 100%;margin:0;padding:5px 10px 1px;border-top:1px solid var(--soft);font-size:12px;color:var(--muted)}
+.floor-col .tb-select{max-width:150px}
+.floor-col{display:flex;flex-direction:column;gap:10px}
+#fHint{position:absolute;top:10px;left:10px;max-width:calc(100% - 20px);background:rgba(255,255,255,.94);border:1px solid var(--line);border-radius:8px;padding:5px 10px;font-size:12.5px;pointer-events:none}
+#fHint:empty{display:none}
+.seldel{position:absolute;z-index:4;color:var(--bad);box-shadow:0 4px 14px rgba(16,24,40,.18)}
+.floor-col .tb-group{flex:0 1 auto;flex-wrap:wrap}.floor-col .tb-group+.tb-group{border-left:0}
+/* the area figures sit under the drawing, not on top of the entrance */
+.floor-col .canvas-wrap{display:flex;flex-direction:column}
+.floor-col .canvas-wrap #floorSvg{flex:none}
+.floor-col .canvas-stats{position:static;flex:none;border:0;border-top:1px solid var(--line);border-radius:0;background:var(--panel)}
+/* step buttons stay in view, with room kept for the Ask AI button in the corner */
+body:not(.planning) .foot{position:sticky;bottom:8px;z-index:14;align-items:center;margin-top:14px;padding:9px max(12px,calc(130px - max(0px,100vw - 1500px) / 2)) 9px 12px;background:var(--panel);border:1px solid var(--line);border-radius:12px;box-shadow:0 4px 18px rgba(16,24,40,.08)}
+body:not(.planning) main{padding-bottom:8px}
+@media (min-width:961px){
+  .step>.grid2:not(.plan-grid)>.side-scroll{position:sticky;top:72px;max-height:calc(100vh - 256px)}
+}
+@media (min-width:961px) and (min-height:640px){
+  main:has(>.step[data-s="1"].active){max-width:none}
+  .step[data-s="1"] .foot{padding-right:130px!important}
+  .floor-col{height:calc(100vh - 256px)}
+  .floor-col .plan-toolbar{flex:none}
+  .floor-col .canvas-wrap{flex:1;min-height:0}
+  .floor-col .canvas-wrap #floorSvg{flex:1 1 0;height:0;min-height:0}
+}
+@media (max-width:640px){
+  body:not(.planning) .foot{position:static;margin-bottom:64px;padding:9px 12px}
+}
+/* motion: once when a step opens, and when a figure changes */
+@keyframes rise{from{opacity:0;transform:translateY(8px)}}
+@keyframes growx{from{transform:scaleX(0)}}
+@keyframes fadein{from{opacity:0}}
+@keyframes drawline{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
+@keyframes bump{0%{color:var(--accent);transform:scale(1.08)}}
+.entering .step.active .card,.entering .step.active .floor-col{animation:rise .3s ease-out backwards}
+.entering .kpi{animation:rise .3s ease-out backwards}
+.entering .kpi:nth-child(2){animation-delay:.04s}.entering .kpi:nth-child(3){animation-delay:.08s}.entering .kpi:nth-child(4){animation-delay:.12s}.entering .kpi:nth-child(5){animation-delay:.16s}.entering .kpi:nth-child(6){animation-delay:.2s}
+.entering .fitbar i,.entering .b-bar{animation:growx .5s ease-out backwards;transform-origin:left;transform-box:fill-box}
+.entering .fitbar i{transform-box:border-box}
+.entering .b-mark{animation:fadein .4s .35s ease-out backwards}
+.entering .fp-outline{stroke-dasharray:1;animation:drawline .7s ease-out}
+.kpi b{transform-origin:left}.kpi b.bump{animation:bump .45s ease-out}
+.pop:not([hidden]),.ai-panel:not([hidden]),.imp-modal:not([hidden]) .imp-card{animation:rise .18s ease-out}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
 <body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="i-lock" viewBox="0 0 16 16"><rect x="3.5" y="7" width="9" height="6.5" rx="1"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></symbol>
+<symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
+<symbol id="i-minus" viewBox="0 0 16 16"><path d="M3 8h10"/></symbol>
+<symbol id="i-undo" viewBox="0 0 16 16"><path d="M5.5 3 2.5 6l3 3M2.5 6H10a3.5 3.5 0 0 1 0 7H6"/></symbol>
+<symbol id="i-redo" viewBox="0 0 16 16"><path d="m10.500 3 3 3-3 3M13.500 6H6a3.500 3.500 0 0 0 0 7h4"/></symbol>
+<symbol id="i-rotl" viewBox="0 0 16 16"><path d="M3 3v3.500h3.500M3.300 6.500A5.200 5.200 0 1 1 3 9.500"/></symbol>
+<symbol id="i-rotr" viewBox="0 0 16 16"><path d="M13 3v3.500H9.500M12.700 6.500A5.200 5.200 0 1 0 13 9.500"/></symbol>
+<symbol id="i-regen" viewBox="0 0 16 16"><path d="M13 7A5.200 5.200 0 0 0 3.500 5M3 9a5.200 5.200 0 0 0 9.500 2M3.500 2v3h3M12.500 14v-3h-3"/></symbol>
+<symbol id="i-furn" viewBox="0 0 16 16"><path d="M2 6h12M3.500 6v7M12.500 6v7M8.500 6v4h4"/></symbol>
+<symbol id="i-label" viewBox="0 0 16 16"><path d="M3 4.500V3h10v1.500M8 3v10M6 13h4"/></symbol>
+<symbol id="i-grid" viewBox="0 0 16 16"><path d="M2.500 2.500h11v11h-11zM6.200 2.500v11M9.800 2.500v11M2.500 6.200h11M2.500 9.800h11"/></symbol>
+<symbol id="i-fit" viewBox="0 0 16 16"><path d="M2.500 6V2.500H6M10 2.500h3.500V6M13.500 10v3.500H10M6 13.500H2.500V10"/></symbol>
+<symbol id="i-dup" viewBox="0 0 16 16"><rect x="5.500" y="5.500" width="8" height="8" rx="1"/><path d="M10.500 5.500v-3h-8v8h3"/></symbol>
+<symbol id="i-del" viewBox="0 0 16 16"><path d="M3 4.500h10M6 4.500v-2h4v2M4.500 4.500l.5 9h6l.5-9"/></symbol>
+<symbol id="i-keys" viewBox="0 0 16 16"><rect x="1.500" y="4" width="13" height="8" rx="1"/><path d="M4 6.500h.01M6.500 6.500h.01M9 6.500h.01M11.500 6.500h.01M5 9.500h6"/></symbol></svg>
 <header class="top">
   <div class="brand"><i></i>Workspace Planner</div>
   <div class="proj"><input id="projName" aria-label="Project name"></div>
@@ -236,19 +376,27 @@ table.stmt tr.tot td{font-weight:700;border-top:1px solid var(--line)}
   <button data-s="4"><b>4</b>Program &amp; fit</button>
   <button data-s="5"><b>5</b>Layout &amp; export</button>
 </nav>
-<div class="floor-bar" id="floorBar" role="toolbar" aria-label="Floors">
-  <span class="tb-label">Floors</span>
-  <div class="floor-tabs" id="floorTabs"></div>
-  <select id="floorKind" class="btn sm tb-select" aria-label="Kind of floor to add"><option value="office">Office floor</option><option value="ground">Ground floor</option><option value="terrace">Terrace</option></select>
-  <button class="btn sm primary" id="floorAdd">+ Add floor</button>
-  <button class="btn sm" id="floorDup" title="Copy the open floor, with its areas and manual edits">Duplicate</button>
-  <button class="btn sm" id="floorDown" title="Move the open floor one level down">Move down</button>
-  <button class="btn sm" id="floorUp" title="Move the open floor one level up">Move up</button>
-  <button class="btn sm tb-danger" id="floorDel" title="Remove the open floor">× Remove</button>
-  <button class="btn sm" id="floorUndo" title="Undo the last change to the list of floors">Undo</button>
-  <label class="floor-name">Name <input id="floorName" maxlength="60"></label>
-  <span class="floor-opts" id="floorOpts"></span>
+<div id="floorHome">
+<div class="floor-bar" id="floorBar" role="group" aria-label="Floors">
+  <div class="floor-tabs" id="floorTabs" role="group" aria-label="Open a floor"></div>
+  <button class="btn sm" id="floorMgrBtn" aria-expanded="false" aria-controls="floorMgr">Manage floors</button>
   <div class="floor-check" id="floorCheck"></div>
+  <div class="pop floor-mgr" id="floorMgr" role="group" aria-label="Manage floors" hidden>
+    <label class="floor-name">Open floor <input id="floorName" maxlength="60"></label>
+    <div class="floor-opts" id="floorOpts"></div>
+    <div class="pop-row">
+      <button class="btn sm" id="floorUp" title="Move the open floor one level up">Move up</button>
+      <button class="btn sm" id="floorDown" title="Move the open floor one level down">Move down</button>
+      <button class="btn sm" id="floorDup" title="Copy the open floor, with its areas and manual edits">Duplicate</button>
+      <button class="btn sm tb-danger" id="floorDel" title="Remove the open floor">Remove</button>
+    </div>
+    <div class="pop-row pop-sep">
+      <select id="floorKind" class="btn sm tb-select" aria-label="Kind of floor to add"><option value="office">Office floor</option><option value="ground">Ground floor</option><option value="terrace">Terrace</option></select>
+      <button class="btn sm primary" id="floorAdd">Add floor</button>
+      <button class="btn sm" id="floorUndo" title="Undo the last change to the list of floors">Undo</button>
+    </div>
+  </div>
+</div>
 </div>
 
 <main>
@@ -286,7 +434,7 @@ table.stmt tr.tot td{font-weight:700;border-top:1px solid var(--line)}
           <li>Add lifts, stairs, washrooms, shafts and columns under <b>Exclusions</b> below — draw them on the plan or type sizes.</li>
         </ol>
         <label class="f">Underlay image<input type="file" id="imgFile" accept="image/*"></label>
-        <div class="row" style="gap:6px;margin-bottom:10px">
+        <div class="row" id="traceRow" style="gap:6px;margin-bottom:10px">
           <button class="btn sm" data-tool="calib">Calibrate</button>
           <button class="btn sm" data-tool="outline">Outline</button>
           <button class="btn sm" id="undoPt">Undo</button>
@@ -331,6 +479,7 @@ table.stmt tr.tot td{font-weight:700;border-top:1px solid var(--line)}
         <button class="btn sm" data-tool="col">Place columns on plan</button>
       </div>
 
+      <div class="warnbox" id="plateMsg" role="alert"></div>
       <h4>Area statement</h4>
       <div id="areaStmt"></div>
 
@@ -342,7 +491,7 @@ table.stmt tr.tot td{font-weight:700;border-top:1px solid var(--line)}
       <label class="f">Entrance style<select id="entStyle"></select></label>
       <p class="hint">Reception, waiting and security are placed nearest the entrance; enclosed rooms go toward the core so open desks keep the daylight. The Balanced layout uses this entrance; the other layouts in Step 5 place their own relative to it.</p>
     </div>
-    <div>
+    <div class="floor-col">
       <div class="plan-toolbar" role="toolbar" aria-label="Floor plate toolbar">
         <div class="tb-group">
           <span class="tb-label">Edit</span>
@@ -360,9 +509,11 @@ table.stmt tr.tot td{font-weight:700;border-top:1px solid var(--line)}
         </div>
         <div class="tb-group">
           <span class="tb-label">View</span>
+          <select class="btn sm tb-select" data-grid title="Grid size" aria-label="Grid size"></select>
+          <button class="btn sm on" data-snap title="Snap to the grid (G). Hold Alt while dragging to place freely">Snap</button>
           <button class="btn sm" data-fit="floor">Fit view</button>
         </div>
-        <p class="tb-help">Click a lift, stair, washroom, shaft, room or column to select it · drag to move · drag the white handles to resize · <b>× Remove</b> or Del deletes it · drag empty space to pan · mouse wheel zooms</p>
+        <p class="tb-help">Click a lift, stair, washroom, shaft, room or column to select it · drag to move · drag the white handles to resize · <b>× Remove</b> or Del deletes it · hold Alt to drag off the grid · drag empty space to pan · mouse wheel zooms</p>
       </div>
       <div class="canvas-wrap">
         <svg id="floorSvg" xmlns="http://www.w3.org/2000/svg"></svg>
@@ -442,6 +593,7 @@ table.stmt tr.tot td{font-weight:700;border-top:1px solid var(--line)}
         <button class="btn sm" id="selNone">Clear all</button>
       </div>
     </div>
+    <div id="zoneErr"></div>
     <div class="tablewrap" style="max-height:none"><table class="t" id="zoneTable"></table></div>
   </div>
   <div class="foot"><button class="btn" data-go="2">← Back</button><button class="btn primary" data-go="4">Next: Program &amp; fit →</button></div>
@@ -450,7 +602,7 @@ table.stmt tr.tot td{font-weight:700;border-top:1px solid var(--line)}
 <!-- STEP 4 -->
 <section class="step" data-s="4">
   <div class="kpis" id="fitKpis"></div>
-  <div class="grid2" style="grid-template-columns:1fr 380px">
+  <div class="grid2 fit-grid">
     <div class="card">
       <h3>Space program</h3>
       <p class="hint">Net areas per zone, plus circulation, compared with the usable floor area.</p>
@@ -467,74 +619,72 @@ table.stmt tr.tot td{font-weight:700;border-top:1px solid var(--line)}
       </div>
     </div>
   </div>
-  <div class="foot"><button class="btn" data-go="3">← Back</button><button class="btn primary" data-go="5">Generate layout →</button></div>
+  <div class="foot"><button class="btn" data-go="3">← Back</button><button class="btn primary" data-go="5">Next: Layout &amp; export →</button></div>
 </section>
 
 <!-- STEP 5 -->
 <section class="step" data-s="5">
-  <div class="grid2 plan-grid">
-    <div>
+  <div class="card" id="inputSummary" hidden></div>
+  <div class="grid2 plan-grid" id="planMain">
+    <div class="tb-wrap">
       <div class="plan-toolbar" id="editBar" role="toolbar" aria-label="Plan toolbar">
         <div class="tb-group">
-          <span class="tb-label">Edit</span>
-          <button class="btn sm" id="edMode" title="Lock or unlock editing (E)">Lock layout</button>
+          <button class="btn sm" id="edMode" title="Lock or unlock editing (E)"><svg class="ic" aria-hidden="true"><use href="#i-lock"/></svg><span class="lb">Lock layout</span></button>
+        </div>
+        <div class="tb-group">
           <select id="addType" class="btn sm tb-select" title="Type of area to add" aria-label="Type of area to add"></select>
-          <button class="btn sm primary" id="edAdd" title="Drag a rectangle on the plan, or click to place a default size (A)">+ Add area</button>
-          <button class="btn sm" id="edRot" title="Rotate the selected object 90° (R)">Rotate 90°</button>
-          <button class="btn sm" id="edDup" title="Duplicate the selected object (Ctrl+D)">Duplicate</button>
-          <button class="btn sm tb-danger" id="edDel" title="Remove the selected object (Del)">× Remove</button>
-          <button class="btn sm" id="edUndo" title="Undo (Ctrl+Z)">Undo</button>
+          <button class="btn sm primary" id="edAdd" title="Drag a rectangle on the plan, or click to place a default size (A)"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg><span>Add area</span></button>
         </div>
         <div class="tb-group">
-          <span class="tb-label">Layout</span>
-          <button class="btn sm" id="layRotL" title="Rotate the whole layout 90° anticlockwise">⟲ Rotate</button>
-          <button class="btn sm" id="layRotR" title="Rotate the whole layout 90° clockwise">Rotate ⟳</button>
-          <button class="btn sm" id="regen" title="Rebuild the layout from your inputs (discards manual edits)">Regenerate</button>
+          <button class="btn sm" id="edUndo" title="Undo (Ctrl+Z)"><svg class="ic" aria-hidden="true"><use href="#i-undo"/></svg><span class="lb">Undo</span></button>
+          <button class="btn sm" id="edRedo" title="Redo (Ctrl+Y)"><svg class="ic" aria-hidden="true"><use href="#i-redo"/></svg><span class="lb">Redo</span></button>
         </div>
-        <div class="tb-group">
-          <span class="tb-label">View</span>
-          <button class="btn sm" data-fit="plan">Fit view</button>
-          <button class="btn sm on" id="tglFurn">Furniture</button>
-          <button class="btn sm on" id="tglLabels">Labels</button>
+        <div class="tb-group" role="group" aria-label="Layout">
+          <button class="btn sm" id="layRotL" title="Rotate the whole layout 90° anticlockwise"><svg class="ic" aria-hidden="true"><use href="#i-rotl"/></svg><span class="lb">Rotate left</span></button>
+          <button class="btn sm" id="layRotR" title="Rotate the whole layout 90° clockwise"><svg class="ic" aria-hidden="true"><use href="#i-rotr"/></svg><span class="lb">Rotate right</span></button>
+          <button class="btn sm" id="regen" title="Rebuild the layout from your inputs (discards manual edits)"><svg class="ic" aria-hidden="true"><use href="#i-regen"/></svg><span class="lb">Regenerate</span></button>
         </div>
-        <p class="tb-help">Click an object to select it · drag it to move · <b>× Remove</b> or Del deletes it · drag empty space to pan · mouse wheel zooms</p>
+        <div class="tb-group" id="viewTools" role="group" aria-label="View">
+          <button class="btn sm on" id="tglFurn" title="Show or hide furniture"><svg class="ic" aria-hidden="true"><use href="#i-furn"/></svg><span class="lb">Furniture</span></button>
+          <button class="btn sm on" id="tglLabels" title="Show or hide labels"><svg class="ic" aria-hidden="true"><use href="#i-label"/></svg><span class="lb">Labels</span></button>
+          <select class="btn sm tb-select" data-grid title="Grid size" aria-label="Grid size"></select>
+          <button class="btn sm on" data-snap title="Snap to the grid (G). Hold Alt while dragging to place freely"><svg class="ic" aria-hidden="true"><use href="#i-grid"/></svg><span>Snap</span></button>
+          <button class="btn sm" data-fit="plan" title="Fit the whole floor in view"><svg class="ic" aria-hidden="true"><use href="#i-fit"/></svg><span class="lb">Fit</span></button>
+          <button class="btn sm" id="zoomOut" title="Zoom out" aria-label="Zoom out"><svg class="ic" aria-hidden="true"><use href="#i-minus"/></svg></button>
+          <button class="btn sm" id="zoomIn" title="Zoom in" aria-label="Zoom in"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg></button>
+        </div>
+        <div class="tb-group tb-end">
+          <button class="btn sm" id="keysBtn" title="Mouse and keyboard shortcuts" aria-expanded="false" aria-controls="keysPop"><svg class="ic" aria-hidden="true"><use href="#i-keys"/></svg><span class="lb">Shortcuts</span></button>
+        </div>
       </div>
-      <div class="canvas-wrap">
-        <svg id="planSvg" xmlns="http://www.w3.org/2000/svg"></svg>
-        <div class="ed-hint" id="edHint"></div>
-        <button class="btn sm seldel" id="selDel" hidden>× Remove</button>
-        <div class="canvas-stats" id="planStats"></div>
+      <div class="pop keys-pop" id="keysPop" role="group" aria-label="Shortcuts" hidden>
+        <dl><dt>Click</dt><dd>Select an object. Click a workstation again for one item</dd><dt>Drag</dt><dd>Move an object, or pan on empty space</dd><dt>Shift + click</dt><dd>Add furniture in the same room to the selection</dd><dt>Mouse wheel</dt><dd>Zoom</dd><dt>Arrow keys</dt><dd>Move one grid step, with Shift five</dd><dt>G</dt><dd>Snap to the grid, on or off</dd><dt>Alt + drag</dt><dd>Move or resize off the grid</dd><dt>R</dt><dd>Rotate 90°</dd><dt>Ctrl + D</dt><dd>Duplicate</dd><dt>Del</dt><dd>Remove</dd><dt>Esc</dt><dd>Deselect or cancel</dd><dt>A</dt><dd>Add an area</dd><dt>Ctrl + Z</dt><dd>Undo</dd><dt>Ctrl + Y</dt><dd>Redo (also Ctrl + Shift + Z)</dd><dt>E</dt><dd>Lock or unlock the layout</dd></dl>
       </div>
-      <div class="legend" id="legend"></div>
     </div>
-    <div class="side-scroll">
-      <div class="card">
-        <h3>Export</h3>
-        <p class="hint">PDF report for presentations; DXF opens in AutoCAD, DraftSight, LibreCAD, BricsCAD for editing.</p>
-        <div class="export">
-          <button class="btn primary" id="expPdf">PDF report<small>Plan + program + BOQ</small></button>
-          <button class="btn" id="expDxf">DXF (CAD)<small>Layered, editable</small></button>
-          <button class="btn" id="expCsv">BOQ (CSV)<small>Opens in Excel</small></button>
-          <button class="btn" id="expSvg">SVG drawing<small>Vector image</small></button>
+    <div class="plan-col">
+      <div class="stage">
+        <div id="levelSlot"></div>
+        <div class="canvas-wrap">
+          <svg id="planSvg" xmlns="http://www.w3.org/2000/svg"></svg>
+          <div class="selbar" id="selDel" role="toolbar" aria-label="Selected object" hidden>
+            <button class="btn sm" id="edRot" title="Rotate the selected object 90° (R)"><svg class="ic" aria-hidden="true"><use href="#i-rotr"/></svg><span class="lb">Rotate</span></button>
+            <button class="btn sm" id="edDup" title="Duplicate the selected object (Ctrl+D)"><svg class="ic" aria-hidden="true"><use href="#i-dup"/></svg><span class="lb">Duplicate</span></button>
+            <button class="btn sm tb-danger" id="edDel" title="Remove the selected object (Del)"><svg class="ic" aria-hidden="true"><use href="#i-del"/></svg><span class="lb">Remove</span></button>
+          </div>
         </div>
       </div>
-      <div class="card" id="sheetCard" style="margin-top:16px">
-        <h3>Drawing sheets</h3>
-        <p class="hint">Furniture, dimension, door, floor, ceiling and wall finish sheets of the layout as it stands now. Finishes, ceilings and services are provisional.</p>
-        <div class="props">
-          <label>Sheet<select id="shSheet"></select></label>
-          <label>Paper<select id="shPaper"><option value="A1">A1</option><option value="A3">A3</option></select></label>
-        </div>
-        <div class="export">
-          <button class="btn" id="shPdf">PDF<small>This sheet</small></button>
-          <button class="btn" id="shAll">PDF set<small>All sheets, all office floors</small></button>
-          <button class="btn" id="shDxf">DXF (CAD)<small>This sheet, with blocks</small></button>
-          <button class="btn" id="shSvg">SVG<small>This sheet</small></button>
-        </div>
-        <details class="ent-box" id="shPrevBox"><summary>Preview</summary><div id="shPreview"></div></details>
-        <details class="ent-box" id="anWrap"><summary>Levels, ramps and site notes</summary><div id="anBox"></div></details>
+      <div class="plan-status"><div class="ed-hint" id="edHint"></div><div id="planStats"></div></div>
+    </div>
+    <div class="side">
+      <div class="side-tabs" id="sideTabs" role="tablist" aria-label="Side panel">
+        <button role="tab" id="tab-inspect" data-side="inspect" aria-controls="side-inspect" aria-selected="true">Inspect</button><button role="tab" id="tab-options" data-side="options" aria-controls="side-options" aria-selected="false">Options</button><button role="tab" id="tab-export" data-side="export" aria-controls="side-export" aria-selected="false">Export</button><button role="tab" id="tab-boq" data-side="boq" aria-controls="side-boq" aria-selected="false">BOQ</button>
       </div>
-      <div class="card" id="optCard" style="margin-top:16px">
+      <div class="side-scroll side-panel" id="side-inspect" data-side-panel="inspect" role="tabpanel" aria-labelledby="tab-inspect">
+      <div class="card zinfo" id="zoneInfo"></div>
+      <div class="warnbox" id="planWarn"></div>
+      </div>
+      <div class="side-scroll side-panel" id="side-options" data-side-panel="options" role="tabpanel" aria-labelledby="tab-options" hidden>
+      <div class="card" id="optCard">
         <h3>Layout options</h3>
         <p class="hint">Ten layouts from the same inputs, each with its own entrance, stairs, lifts and washrooms, corridors and rooms. Click one to use it.</p>
         <div class="opt-grid" id="optGrid"></div>
@@ -545,16 +695,46 @@ table.stmt tr.tot td{font-weight:700;border-top:1px solid var(--line)}
         <label class="opt-chk"><input type="checkbox" id="optSprk"> Floor is sprinklered (longer travel distance allowed)</label>
         <label class="opt-chk"><input type="checkbox" id="optCoreLock"> Keep stairs, lifts and washrooms as drawn in Step 1</label>
       </div>
-      <div class="warnbox" id="planWarn" style="margin-top:16px"></div>
-      <div class="card zinfo" id="zoneInfo" style="margin-top:16px"></div>
-      <div class="card" style="margin-top:16px">
+      <p class="hint" id="optNone" hidden>A terrace has no layout options. Its edge, pergola and MEP zone are under Manage floors.</p>
+      </div>
+      <div class="side-scroll side-panel" id="side-export" data-side-panel="export" role="tabpanel" aria-labelledby="tab-export" hidden>
+      <div class="card">
+        <h3>Export</h3>
+        <p class="hint">PDF report for presentations; DXF opens in AutoCAD, DraftSight, LibreCAD, BricsCAD for editing.</p>
+        <div class="export">
+          <button class="btn primary" id="expPdf">PDF report<small>Plan + program + BOQ</small></button>
+          <button class="btn" id="expDxf">DXF (CAD)<small>Layered, editable</small></button>
+          <button class="btn" id="expCsv">BOQ (CSV)<small>Opens in Excel</small></button>
+          <button class="btn" id="expSvg">SVG drawing<small>Vector image</small></button>
+        </div>
+      </div>
+      <div class="card" id="sheetCard">
+        <h3>Drawing sheets</h3>
+        <p class="hint">Furniture, dimension, door, floor, ceiling and wall finish sheets of the layout as it stands now. Finishes, ceilings and services are provisional.</p>
+        <div class="props">
+          <label>Sheet<select id="shSheet"></select></label>
+          <label>Paper<select id="shPaper"><option value="A1">A1</option><option value="A3">A3</option></select></label>
+        </div>
+        <div class="export">
+          <button class="btn" id="shPdf">PDF<small>This sheet</small></button>
+          <button class="btn" id="shAll">PDF set<small>All sheets, all floors</small></button>
+          <button class="btn" id="shDxf">DXF (CAD)<small>This sheet, with blocks</small></button>
+          <button class="btn" id="shSvg">SVG<small>This sheet</small></button>
+        </div>
+        <details class="ent-box" id="shPrevBox"><summary>Preview</summary><div id="shPreview"></div></details>
+        <details class="ent-box" id="anWrap"><summary>Levels, ramps and site notes</summary><div id="anBox"></div></details>
+      </div>
+      </div>
+      <div class="side-scroll side-panel" id="side-boq" data-side-panel="boq" role="tabpanel" aria-labelledby="tab-boq" hidden>
+      <div class="card">
         <h3>Furniture BOQ</h3>
         <p class="hint">Quantities counted from the generated layout.</p>
         <div id="boqBox"></div>
       </div>
+      </div>
     </div>
   </div>
-  <div class="foot"><button class="btn" data-go="4">← Back</button><span></span></div>
+  <div class="foot"><button class="btn" data-go="4">← Back</button><div class="legend" id="legend"></div></div>
 </section>
 </main>
 
@@ -622,6 +802,11 @@ table.stmt tr.tot td{font-weight:700;border-top:1px solid var(--line)}
 <script src="detail/output.js"></script>
 <script src="detail/pdf.js"></script>
 <script src="detail/screen.js"></script>
+<script src="detail/site.js"></script>
+<script src="planning/refit.js"></script>
+<script src="planning/flow.js"></script>
+<script src="planning/shell.js"></script>
+<script src="planning/snap.js"></script>
 <script src="app.js"></script>
 <script src="detail/ui.js"></script>
 <script src="assistant.js"></script>
